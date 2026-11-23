@@ -1460,6 +1460,11 @@ $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-s
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
 try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
 $('in-height').addEventListener('change', () => { try { const h = num('in-height'); if (h >= 100 && h <= 230) localStorage.setItem('hverfishringur.height', String(Math.round(h))); } catch {} renderDash(); renderLog(); });
+// ⓘ við hæðina: útskýrir af hverju beðið er um hana
+$('btn-height-info').onclick = () => {
+  const box = $('height-info'), open = box.hidden;
+  box.hidden = !open; $('btn-height-info').setAttribute('aria-expanded', String(open));
+};
 // Bjöllustillingin er munuð á milli skipta
 try { $('chk-bell').checked = localStorage.getItem('hverfishringur.bell') !== '0'; } catch {}
 $('chk-bell').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.bell', $('chk-bell').checked ? '1' : '0'); } catch {} if ($('chk-bell').checked) bell(); });

@@ -54,6 +54,11 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .btn.sm{padding:8px 10px;font-size:13px}
 .btn:disabled{opacity:.5;cursor:default}
 .small{font-size:13px;color:var(--muted);margin:0}
+.lbl-row{display:flex;align-items:center;gap:6px;margin-bottom:5px}
+.lbl-row .lbl{margin-bottom:0}
+.info-btn{border:0;background:none;padding:0 2px;font-size:16px;line-height:1;color:var(--accent-ink);cursor:pointer}
+.info-btn[aria-expanded=true]{color:var(--fg)}
+.info-box{font-size:13px;line-height:1.5;margin-top:-6px}
 .inline{display:flex;gap:6px}
 .inline input{flex:1}
 .inline .btn{flex:0 0 auto;padding:10px 12px;font-size:14px}
@@ -217,7 +222,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div><label class="lbl" for="in-steps">Skref</label><input id="in-steps" type="number" inputmode="numeric" min="500" step="500" placeholder="t.d. 8000"></div>
     </div>
     <div class="row">
-      <div><label class="lbl" for="in-height">Hæð þín (cm)</label><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
+      <div><div class="lbl-row"><label class="lbl" for="in-height">Hæð þín (cm)</label><button type="button" class="info-btn" id="btn-height-info" aria-expanded="false" aria-controls="height-info" aria-label="Af hverju biðjum við um hæðina?">ⓘ</button></div><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
       <div><label class="lbl" for="in-pace">Hraði</label>
         <select id="in-pace">
           <option value="4.5">Rólegt labb</option>
@@ -225,6 +230,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
           <option value="8">Létt skokk</option>
           <option value="10">Hlaup</option>
         </select></div>
+    </div>
+    <div class="msg info-box" id="height-info" hidden>
+      <b>Af hverju hæðin?</b> Skrefalengd fer eftir hæð. Í göngu er hvert skref um 41% af hæðinni, lengra í skokki og hlaupi. Með hæðinni getur appið áætlað hve mörg skref leiðin er og breytt skrefum í kílómetra. Ef þú setur ekki inn hæð virkar allt annað, en skrefin sjást ekki.
+      <br><b>Hvert fer hæðin?</b> Hvergi. Hún er bara geymd í símanum þínum og er ekki send neitt.
     </div>
     <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða skref – hitt reiknast sjálfkrafa.</p>
 
