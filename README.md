@@ -9,6 +9,7 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 - **Taktu mig þangað sem ég hef ekki verið:** hringurinn er beint í átt að ókönnuðum götum.
 - **Forðast gengnar götur:** appið prófar 4–5 leiðir og velur þá sem fer mest um nýjar slóðir. „Annar hringur" gefur nýja tillögu.
 - **Vegalengd:** innan ±10% af óskaðri vegalengd. Ef aðeins tími er gefinn er leiðin allt að 10% styttri, aldrei lengri. Appið forðast að ganga sömu götu eða stíg fram og til baka.
+- **Stopp á leiðinni:** bakarí, kaffihús, ísbúð, sundlaug eða heimilisfang sem þú skrifar inn. Appið velur stað af tegundinni sem passar við vegalengdina og leggur hringinn um hann (út á öðrum boga, heim á hinum).
 - **2–3 leiðir til að velja á milli**, hver með sinn lit á kortinu og stutta lýsingu (t.d. „við sjóinn", „upplýst").
 - **Hvernig leið?** Við sjóinn, græn svæði, forðast stórar umferðargötur, sem minnstar brekkur, sem flestir áhugaverðir staðir eða upplýstar götur og stígar. Þegar dimmt er velur appið sjálfkrafa upplýstar leiðir eftir föngum.
 - **Barnavagn eða hjólastóll:** forðast tröppur og malar- eða moldarstíga (stillingin er munuð).
@@ -20,7 +21,7 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 - **Uppáhaldsleiðir:** settu leið í uppáhald (líka gamlar ferðir úr sögunni), gefðu henni nafn og gakktu hana aftur með einum smelli. Appið telur hve oft þú hefur gengið hverja leið.
 
 **Yfirlit**
-- Fjöldi ferða, kílómetrar og mínútur fyrir vikuna, mánuðinn, árið eða allt, ásamt meðalvegalengd, lengstu ferð, kílómetrum á nýjum slóðum, dögum í röð, vikuriti og áföngum.
+- Fjöldi ferða, kílómetrar, mínútur og áætluð skref (út frá hæð og meðalhraða hverrar ferðar) fyrir vikuna, mánuðinn, árið eða allt, ásamt meðalvegalengd, lengstu ferð, kílómetrum á nýjum slóðum, dögum í röð, vikuriti og áföngum.
 
 **Hverfið**
 - Hlutfall af götum og stígum á svæðinu sem þú hefur gengið, ókannaðar götur appelsínugular á kortinu, og listi yfir næstu ókönnuðu götur.

@@ -92,7 +92,8 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .near{display:flex;flex-direction:column;gap:2px}
 .near div{display:flex;justify-content:space-between;font-size:14px;padding:6px 0;border-bottom:1px solid var(--line)}
 .near div span{color:var(--muted);font-variant-numeric:tabular-nums}
-.dash{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.dash{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media (min-width:560px){.dash{grid-template-columns:repeat(4,1fr)}}
 .tile{background:var(--accent);color:var(--accent-fg);border-radius:12px;padding:12px 10px;min-width:0}
 .tile b{display:block;font:700 clamp(24px,8vw,36px)/1.05 var(--font-display);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .tile span{font-size:13px;font-weight:600;opacity:.9}
@@ -191,6 +192,19 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       </select>
     </div>
 
+    <div>
+      <label class="lbl" for="in-stop">Stopp á leiðinni</label>
+      <select id="in-stop">
+        <option value="">Ekkert stopp</option>
+        <option value="bakery">🥐 Bakarí</option>
+        <option value="cafe">☕ Kaffihús</option>
+        <option value="ice_cream">🍦 Ísbúð</option>
+        <option value="swimming_pool">🏊 Sundlaug</option>
+        <option value="addr">📍 Heimilisfang sem ég vel…</option>
+      </select>
+      <input id="stop-input" placeholder="T.d. Hagamelur 67, Reykjavík" style="margin-top:6px" hidden>
+    </div>
+
     <label class="check"><input type="checkbox" id="chk-stroller"> Barnavagn eða hjólastóll (forðast tröppur og möl)</label>
     <label class="check"><input type="checkbox" id="chk-explore" checked> Taktu mig þangað sem ég hef ekki verið</label>
     <label class="check"><input type="checkbox" id="chk-new" checked> Forðast götur sem ég hef þegar gengið</label>
@@ -277,6 +291,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div class="tile"><b id="d-count">0</b><span>ferðir</span></div>
       <div class="tile"><b id="d-km">0</b><span>kílómetrar</span></div>
       <div class="tile"><b id="d-min">0</b><span>mínútur</span><small id="d-hours"></small></div>
+      <div class="tile"><b id="d-steps">–</b><span>skref</span><small id="d-steps-note"></small></div>
     </div>
     <div class="stats">
       <div class="stat"><b id="d-avg">–</b><span>km að meðaltali</span></div>

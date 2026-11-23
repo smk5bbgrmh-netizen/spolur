@@ -142,41 +142,42 @@ function pickDirection(start, reach, cov) {
 /* ---------- Botnlangar: gata eða stígur genginn fram og til baka ---------- */
 /** Finnur staði þar sem leiðin fer inn eftir götu/stíg og sömu leið til baka.
  *  Skilar {tip: snúningspunktur, junction: punktur rétt áður en leiðin beygir inn, len: metrar gengnir tvisvar}. */
-function findSpurs(coords) {
+function findSpurs(coords, keep = []) {
   const P = GEO.resample(coords, 10), out = [];
   for (let t = 2; t < P.length - 2; t++) {
     let k = 1;
     while (t - k >= 0 && t + k < P.length && GEO.dist(P[t - k], P[t + k]) < 20) k++;
     if (k >= 4) { // a.m.k. ~30 m inn og sömu leið til baka
-      out.push({ tip: P[t], junction: P[Math.max(0, t - k - 1)], len: 2 * (k - 1) * 10 });
+      // Að ganga inn að stoppi (t.d. bakaríi) og sömu leið út aftur er eðlilegt og telst ekki með
+      if (!keep.some((q) => GEO.dist(q, P[t]) < 80)) out.push({ tip: P[t], junction: P[Math.max(0, t - k - 1)], len: 2 * (k - 1) * 10 });
       t += k;
     }
   }
   return out;
 }
-const spurLen = (coords) => findSpurs(coords).reduce((a, s) => a + s.len, 0);
+const spurLen = (coords, keep) => findSpurs(coords, keep).reduce((a, s) => a + s.len, 0);
 
 /** Leið um punkta; ef hún fer fram og til baka við millipunkt er punkturinn færður
- *  að gatnamótunum þar sem botnlanginn byrjar og leiðin reiknuð aftur. */
-async function routeVia(points) {
+ *  að gatnamótunum þar sem botnlanginn byrjar og leiðin reiknuð aftur. Punktar í `keep` (stopp) eru aldrei færðir. */
+async function routeVia(points, keep = []) {
   let pts = points, r = await osrmRoute(pts);
   for (let pass = 0; pass < 1; pass++) {
-    const spurs = findSpurs(r.coords).filter((s) => s.len < r.dist * 0.35);
+    const spurs = findSpurs(r.coords, keep).filter((s) => s.len < r.dist * 0.35);
     if (!spurs.length) break;
     pts = pts.slice(); let moved = false;
     for (const s of spurs) {
       let bi = -1, bd = Infinity;
-      for (let i = 1; i < pts.length - 1; i++) { const d = GEO.dist(pts[i], s.tip); if (d < bd) { bd = d; bi = i; } }
+      for (let i = 1; i < pts.length - 1; i++) { if (keep.includes(pts[i])) continue; const d = GEO.dist(pts[i], s.tip); if (d < bd) { bd = d; bi = i; } }
       if (bi > 0 && bd < 600) { pts[bi] = s.junction; moved = true; }
     }
     if (!moved) break;
     try {
       const r2 = await osrmRoute(pts);
-      if (spurLen(r2.coords) >= spurLen(r.coords)) break;
+      if (spurLen(r2.coords, keep) >= spurLen(r.coords, keep)) break;
       r = r2;
     } catch { break; }
   }
-  r.spur = spurLen(r.coords) / Math.max(1, r.dist); // hlutfall leiðar sem er gengið tvisvar
+  r.spur = spurLen(r.coords, keep) / Math.max(1, r.dist); // hlutfall leiðar sem er gengið tvisvar
   return r;
 }
 
@@ -299,6 +300,86 @@ async function destCandidate(start, dest, spec, cov) {
   return best;
 }
 
+/* ---------- Stopp á leiðinni (bakarí, kaffihús, heimilisfang o.fl.) ---------- */
+const STOP_KINDS = {
+  bakery: { icon: '🥐', label: 'Bakarí', search: 'bakery', name: 'bakarí' },
+  cafe: { icon: '☕', label: 'Kaffihús', search: 'cafe', name: 'kaffihús' },
+  ice_cream: { icon: '🍦', label: 'Ísbúð', search: 'ice cream', name: 'ísbúð' },
+  // Íslenskar sundlaugar eru skráðar sem íþróttamiðstöðvar í kortagögnunum (t.d. Grafarvogslaug)
+  swimming_pool: { icon: '🏊', label: 'Sundlaug', search: 'sports centre', filter: /laug/i, searchOnly: true, name: 'sundlaug' },
+};
+const stopCache = new Map();
+
+/** Finnur stoppið: heimilisfang sem notandinn skrifaði, eða stað af valinni tegund
+ *  sem passar við vegalengdina (ekki of nálægt, ekki of langt). Skilar null ef ekkert stopp er valið. */
+async function resolveStop(spec) {
+  const kind = $('in-stop').value; if (!kind) return null;
+  const start = state.start, end = state.mode === 'dest' ? state.dest : state.start;
+  if (kind === 'addr') {
+    const q = $('stop-input').value.trim();
+    if (!q) throw new Error('Skrifaðu heimilisfangið sem þú vilt stoppa á.');
+    if (!stopCache.has(q)) stopCache.set(q, await geocode(q));
+    return { p: stopCache.get(q), icon: '📍', name: q };
+  }
+  const k = STOP_KINDS[kind];
+  const L = spec.target ? spec.aim / DETOUR[state.mode] : 0;
+  const reach = L ? Math.max(800, L * 0.6) : GEO.dist(start, end) + 1500;
+  // Fyrst úr götugögnunum (ef þau eru til), annars leit hjá Nominatim
+  let cands = k.searchOnly ? [] : [...AREA.pois.values()].filter((p) => p.label === k.label).map((p) => ({ p: p.p, name: p.name }));
+  if (!cands.length) {
+    const key = kind + ll(start) + Math.round(reach);
+    if (!stopCache.has(key)) stopCache.set(key, await searchNear(k.search, start, reach).catch(() => []));
+    cands = stopCache.get(key).filter((c) => !k.filter || k.filter.test(c.name));
+  }
+  // Krókurinn: hve mikið lengra er að fara um stoppið en beint
+  const detour = (c) => GEO.dist(start, c.p) + GEO.dist(c.p, end);
+  cands = cands.filter((c) => GEO.dist(start, c.p) > 60);
+  if (!cands.length) throw new Error(`Fann ekkert ${k.name} í nágrenninu. Prófaðu aðra tegund eða skrifaðu heimilisfang.`);
+  let pool;
+  if (L) {
+    const ideal = L * 0.4, max = L * 0.6;
+    pool = cands.filter((c) => detour(c) <= max).sort((a, b) => Math.abs(detour(a) - ideal) - Math.abs(detour(b) - ideal));
+    if (!pool.length) pool = cands.sort((a, b) => detour(a) - detour(b)).slice(0, 1).map((c) => ({ ...c, far: true }));
+  } else pool = cands.sort((a, b) => detour(a) - detour(b));
+  const pick = pool[Math.floor(Math.random() * Math.min(3, pool.length))]; // smá fjölbreytni í „Annar hringur"
+  return { p: pick.p, icon: k.icon, name: pick.name || k.label, label: k.label, far: !!pick.far };
+}
+
+/** Leið frá `start` um `stop` að `end` (end = start í hring). Hringur fer út á öðrum boga og heim á hinum. */
+async function stopCandidate(start, stop, end, spec) {
+  const loop = end === start, mode = loop ? 'loop' : 'dest';
+  const dA = GEO.dist(start, stop), dB = GEO.dist(stop, end);
+  if (!spec.target) {
+    const r = await routeVia([start, stop, end], [stop]);
+    return Object.assign(r, { err: 0, inBand: true });
+  }
+  const target = spec.aim;
+  let L = Math.max((dA + dB) * 1.05, target / DETOUR[mode]);
+  let side = Math.random() < 0.5 ? 1 : -1;
+  const jitA = Array.from({ length: 4 }, () => [rand(-10, 10), rand(0.92, 1.08)]);
+  const jitB = Array.from({ length: 4 }, () => [rand(-10, 10), rand(0.92, 1.08)]);
+  let best = null;
+  for (let it = 0; it < 4; it++) {
+    let LA, LB;
+    if (loop) {
+      // Hringur gegnum byrjun og stopp: styttri boginn út, lengri boginn heim
+      const R = L / (2 * Math.PI);
+      if (dA < 2 * R * 0.98) { const th = 2 * Math.asin(dA / (2 * R)); LA = R * th; LB = L - LA; } else LA = LB = L / 2;
+    } else { LA = L * dA / Math.max(1, dA + dB); LB = L - LA; }
+    LA = Math.max(LA, dA * 1.05); LB = Math.max(LB, dB * 1.05);
+    const nA = Math.max(1, Math.min(4, Math.round(LA / 1800))), nB = Math.max(1, Math.min(4, Math.round(LB / 1800)));
+    const wA = dA > 50 ? arcPoints(start, stop, LA, side, jitA.slice(0, nA)) : [];
+    const wB = dB > 50 ? arcPoints(stop, end, LB, side, jitB.slice(0, nB)) : [];
+    const r = scoreDist(await routeVia([start, ...wA, stop, ...wB, end], [stop]), spec);
+    if (r.spur < 0.1) learnDetour(mode, r.dist / L);
+    if (better(r, best)) best = r;
+    if (r.inBand && r.spur < 0.03) break;
+    if (r.spur >= 0.3) { side = -side; continue; }
+    L = Math.max((dA + dB) * 1.05, L * Math.max(0.5, Math.min(1.8, target / r.dist)));
+  }
+  return best;
+}
+
 /** Mælir eiginleika leiðar: nýjar slóðir, endurtekning, sjór, gróður, umferð, staðir. */
 function analyze(r, seen) {
   const pts = GEO.resample(r.coords, 20), last = new Map();
@@ -366,6 +447,18 @@ function strideM() {
   if (!(h >= 100 && h <= 230)) return 0;
   return (h / 100) * (STRIDE[$('in-pace').value] || 0.415);
 }
+/** Skrefalengd fyrir ferð á tilteknum hraða (km/klst), t.d. vistaða ferð. */
+function strideFor(kmh) {
+  const h = num('in-height');
+  if (!(h >= 100 && h <= 230)) return 0;
+  return (h / 100) * (kmh < 5 ? 0.40 : kmh < 6.8 ? 0.415 : kmh < 9 ? 0.55 : 0.65);
+}
+/** Áætluð skref í vistaðri ferð, út frá hæð og meðalhraða ferðarinnar. */
+function walkSteps(w) {
+  const kmh = w.seconds > 0 ? (w.dist / 1000) / (w.seconds / 3600) : 5.5;
+  const s = strideFor(kmh);
+  return s ? w.dist / s : 0;
+}
 const fmtSteps = (n) => (Math.round(n / 100) * 100).toLocaleString('is-IS');
 /** Skref gefin en hæð vantar (og ekkert annað markmið sem hægt er að nota). */
 const stepsNeedHeight = () => num('in-steps') > 0 && !strideM() && !(num('in-km') > 0);
@@ -402,6 +495,7 @@ async function generate() {
   if (stepsNeedHeight()) { $('in-height').focus(); return showMsg('Settu inn hæð þína (cm) svo appið geti reiknað út hve langt skrefin ná.', true); }
   if (state.mode === 'loop' && !target) return showMsg('Segðu hvað þú vilt fara langt, hversu lengi eða hve mörg skref.', true);
   if (state.mode === 'dest' && !state.dest) return showMsg('Skrifaðu inn endastöð eða smelltu á kortið.', true);
+  if ($('in-stop').value === 'addr' && !$('stop-input').value.trim()) { $('stop-input').focus(); return showMsg('Skrifaðu heimilisfangið sem þú vilt stoppa á.', true); }
 
   setBusy(true, 'Sæki götur…'); showMsg('Sæki götur og staði í hverfinu…');
   const notes = [];
@@ -416,8 +510,14 @@ async function generate() {
     const cov = AREA.streets.size ? AREA.coverage(visited()) : null;
     const n = pref || $('chk-explore').checked || $('chk-stroller').checked ? 5 : 4;
     const spec = targetSpec();
-    const batch = (m = n) => Promise.all(Array.from({ length: m }, () =>
-      (state.mode === 'loop' ? loopCandidate(state.start, spec, cov) : destCandidate(state.start, state.dest, spec, cov)).catch((e) => ({ error: e }))));
+    if ($('in-stop').value) showMsg('Finn stoppið…');
+    const stop = await resolveStop(spec);
+    const end = state.mode === 'loop' ? state.start : state.dest;
+    if (stop) showMsg(`Prófa leiðir um ${stop.icon} ${stop.name}…`);
+    const one = () => (stop ? stopCandidate(state.start, stop.p, end, spec)
+      : state.mode === 'loop' ? loopCandidate(state.start, spec, cov) : destCandidate(state.start, state.dest, spec, cov))
+      .then((r) => Object.assign(r, { stop }));
+    const batch = (m = n) => Promise.all(Array.from({ length: m }, () => one().catch((e) => ({ error: e }))));
     let all = await batch();
     // Ef engin leið er innan 10% eða allar fara fram og til baka: reyna aðra umferð
     if (all.some((r) => !r.error) && !all.some((r) => !r.error && r.inBand && r.spur < 0.03) && !all.some((r) => r.tooShort)) {
@@ -442,6 +542,7 @@ async function generate() {
     if (best.tooShort) notes.unshift('Beina leiðin er lengri en markmiðið þitt.');
     else if (!best.inBand) notes.unshift(spec.under ? 'Fann ekki leið sem passar í tímann, þetta er næst því.' : 'Fann ekki leið innan 10% af vegalengdinni, þetta er næst því.');
     if (alts.length > 1) notes.unshift(`${alts.length} leiðir í boði – veldu hér fyrir neðan eða smelltu á línu á kortinu.`);
+    if (stop) notes.unshift(`Stopp: ${stop.icon} ${stop.name}.` + (stop.far ? ` Næsta ${STOP_KINDS[$('in-stop').value]?.name || 'stopp'} er nokkuð langt frá, svo leiðin getur orðið lengri.` : ''));
     if (best.spur >= 0.15) notes.push('⚠ Stór hluti leiðarinnar er genginn fram og til baka. Prófaðu „Annar hringur".');
     else if (best.spur >= 0.03) notes.push('Á leiðinni er stuttur kafli sem er genginn fram og til baka.');
     const haveData = AREA.streets.size > 0;
@@ -523,12 +624,17 @@ function drawRoute(r, fit = true) {
 
   const pois = (r.pois || []).slice(0, 10);
   $('r-pois').textContent = '';
+  if (r.stop) {
+    L.marker(r.stop.p, { icon: emojiIcon(r.stop.icon), title: r.stop.name, zIndexOffset: 1000 }).bindPopup(`${r.stop.icon} ${r.stop.name} (stopp)`).addTo(layers.poi);
+    const chip = document.createElement('span'); chip.className = 'poi'; chip.style.fontWeight = '600';
+    chip.textContent = `${r.stop.icon} ${r.stop.name} · stopp`; $('r-pois').appendChild(chip);
+  }
   for (const p of pois) {
     L.marker(p.p, { icon: emojiIcon(p.icon), title: p.name || p.label }).bindPopup(`${p.icon} ${p.name || p.label}`).addTo(layers.poi);
     const chip = document.createElement('span'); chip.className = 'poi'; chip.textContent = `${p.icon} ${p.name || p.label}`;
     $('r-pois').appendChild(chip);
   }
-  $('r-pois-wrap').hidden = !pois.length;
+  $('r-pois-wrap').hidden = !pois.length && !r.stop;
 
   updateFavButton();
   const links = mapLinks(r);
@@ -835,6 +941,7 @@ function badgeState() {
     early: hours.some((h) => h < 7), late: hours.some((h) => h >= 22),
     explorer: state.walks.some((w) => w.novelty >= 0.8 && w.dist >= 2000),
     streets: cov?.namedDone || 0, pct: cov?.pct || 0,
+    stepsDay: (() => { const m = new Map(); for (const w of state.walks) { const k = dayKey(new Date(w.date)); m.set(k, (m.get(k) || 0) + walkSteps(w)); } return Math.max(0, ...m.values()); })(),
   };
 }
 const BADGES = [
@@ -843,6 +950,7 @@ const BADGES = [
   { icon: '🏅', name: '50 km samtals', test: (s) => s.km >= 50 },
   { icon: '🏆', name: '100 km samtals', test: (s) => s.km >= 100 },
   { icon: '🏃', name: '10 km í einni ferð', test: (s) => s.longest >= 10 },
+  { icon: '👣', name: '10.000 skref á einum degi', test: (s) => s.stepsDay >= 10000 },
   { icon: '🔥', name: '3 dagar í röð', test: (s) => s.best >= 3 },
   { icon: '⚡', name: '7 dagar í röð', test: (s) => s.best >= 7 },
   { icon: '🔍', name: 'Landkönnuður: 80% nýtt', test: (s) => s.explorer },
@@ -886,6 +994,12 @@ function renderDash() {
   $('d-km').textContent = dist >= 100000 ? fmtInt(dist / 1000) : fmtKm(dist);
   $('d-min').textContent = fmtInt(mins);
   $('d-hours').textContent = mins >= 60 ? `≈ ${fmt1(mins / 60)} klst` : '';
+  if (strideFor(5.5)) {
+    const steps = ws.reduce((s, w) => s + walkSteps(w), 0);
+    const days = new Set(ws.map((w) => dayKey(new Date(w.date)))).size;
+    $('d-steps').textContent = fmtInt(steps);
+    $('d-steps-note').textContent = days ? `≈ ${fmtInt(steps / days)} á göngudag` : '';
+  } else { $('d-steps').textContent = '–'; $('d-steps-note').textContent = 'Settu inn hæð á Ný leið'; }
   $('d-avg').textContent = ws.length ? fmtKm(dist / ws.length) : '–';
   $('d-long').textContent = ws.length ? fmtKm(Math.max(...ws.map((w) => w.dist))) : '–';
   $('d-new').textContent = fmtKm(ws.reduce((s, w) => s + w.dist * (w.novelty || 0), 0));
@@ -916,7 +1030,8 @@ function renderLog() {
     row.innerHTML = '<div class="info"><div class="t"></div><div class="m"></div></div><div class="act"><span class="pill"></span><button class="icon-btn" data-a="fav" title="Setja í uppáhald">☆</button><button class="icon-btn" data-a="gpx" title="Sækja sem GPX">GPX</button><button class="icon-btn" data-a="del" title="Eyða ferð">✕</button></div>';
     const kind = w.source === 'gpx' ? (w.name || 'Innflutt ferð') : w.mode === 'dest' ? 'Á áfangastað' : 'Hringur';
     row.querySelector('.t').textContent = d.toLocaleDateString('is-IS', { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + kind;
-    row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
+    const st = walkSteps(w);
+    row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${st ? ` · ${fmtSteps(st)} skref` : ''}${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
     row.querySelector('.pill').textContent = Math.round((w.novelty ?? 0) * 100) + '% nýtt';
     row.querySelector('.info').onclick = () => {
       layers.route.clearLayers(); L.polyline(w.coords, { color: css('--route'), weight: 6 }).addTo(layers.route);
@@ -1068,10 +1183,11 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
     forgetShown(); resetRoute(); drawPins();
   };
 }
-for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref', 'in-stop', 'stop-input']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+$('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-stop').value !== 'addr'; if (!$('stop-input').hidden) $('stop-input').focus(); });
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
 try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
-$('in-height').addEventListener('change', () => { try { const h = num('in-height'); if (h >= 100 && h <= 230) localStorage.setItem('hverfishringur.height', String(Math.round(h))); } catch {} });
+$('in-height').addEventListener('change', () => { try { const h = num('in-height'); if (h >= 100 && h <= 230) localStorage.setItem('hverfishringur.height', String(Math.round(h))); } catch {} renderDash(); renderLog(); });
 // Barnavagnsstillingin er munuð á milli skipta
 try { $('chk-stroller').checked = localStorage.getItem('hverfishringur.stroller') === '1'; } catch {}
 $('chk-stroller').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.stroller', $('chk-stroller').checked ? '1' : '0'); } catch {} forgetShown(); });

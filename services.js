@@ -68,6 +68,14 @@ async function geocode(q) {
   return [parseFloat(j[0].lat), parseFloat(j[0].lon)];
 }
 
+/** Leitar að stöðum (t.d. „bakery") innan `r` metra frá `p`. Notað þegar götugögn vantar. */
+async function searchNear(q, p, r) {
+  const dLat = r / 110540, dLng = r / (111320 * Math.cos(p[0] * Math.PI / 180));
+  const vb = [p[1] - dLng, p[0] + dLat, p[1] + dLng, p[0] - dLat].map((v) => v.toFixed(5)).join(',');
+  const j = await getJSON(`${API.nominatim}?format=json&limit=25&bounded=1&viewbox=${vb}&q=${encodeURIComponent(q)}`, { headers: { 'Accept-Language': 'is' } }, 'staðaleitin');
+  return j.map((x) => ({ p: [parseFloat(x.lat), parseFloat(x.lon)], name: x.name || String(x.display_name || '').split(',')[0] }));
+}
+
 /* ---------- Veður ---------- */
 const WIND_NAMES = ['norðan', 'norðaustan', 'austan', 'suðaustan', 'sunnan', 'suðvestan', 'vestan', 'norðvestan'];
 function weatherText(code) {
