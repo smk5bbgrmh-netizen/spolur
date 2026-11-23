@@ -4,8 +4,8 @@
   "description": "Búðu til nýja göngu- eða hlaupaleið og skoðaðu hverfið þitt betur.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f3f5f2",
-  "theme_color": "#1f5c4a",
+  "background_color": "#f5f3f8",
+  "theme_color": "#3a2a5c",
   "lang": "is",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
