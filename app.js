@@ -1562,4 +1562,13 @@ function openSharedRoute() {
 
 updateHint(); drawHistory(); renderLog(); renderDash(); renderFavs();
 if (!openSharedRoute() && state.walks.length) map.fitBounds(L.polyline(state.walks.map((w) => w.coords)).getBounds(), { padding: [30, 30] });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+// Uppfærslur: athuga með nýja útgáfu við opnun og þegar appið kemur aftur á skjáinn, og endurhlaða þá einu sinni.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const hadSW = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
