@@ -15,9 +15,16 @@ const API = {
   elevation: 'https://api.open-meteo.com/v1/elevation',
 };
 
-async function getJSON(url, opts, what) {
+// Gefst upp ef þjónusta svarar ekki innan tímamarka (sjálfgefið 20 sek), í stað þess að bíða endalaust.
+async function getJSON(url, opts, what, timeoutMs = 20000) {
   let res;
-  try { res = await fetch(url, opts); } catch { throw new Error(`Næ ekki sambandi við ${what}. Athugaðu nettenginguna.`); }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try { res = await fetch(url, { ...opts, signal: ctrl.signal }); }
+  catch (e) {
+    if (ctrl.signal.aborted) throw new Error(`${what} svarar ekki núna. Reyndu aftur eftir smá stund.`);
+    throw new Error(`Næ ekki sambandi við ${what}. Athugaðu nettenginguna.`);
+  } finally { clearTimeout(timer); }
   if (res.status === 429) throw new Error(`${what} er upptekin. Reyndu aftur eftir smá stund.`);
   if (!res.ok) throw new Error(`${what} svaraði ekki (villa ${res.status}).`);
   return res.json();
@@ -112,7 +119,7 @@ const AREA = {
   async load(box) {
     if (this.covers(box)) return false;
     const bb = box.map((v) => v.toFixed(5)).join(',');
-    const q = `[out:json][timeout:30];(
+    const q = `[out:json][timeout:25];(
       way["highway"](${bb});
       way["leisure"~"^(park|garden|nature_reserve)$"](${bb});
       way["landuse"~"^(forest|recreation_ground|meadow)$"](${bb});
@@ -125,7 +132,7 @@ const AREA = {
     );out geom tags;`;
     let data, lastErr;
     for (const url of API.overpass) {
-      try { data = await getJSON(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 'kortagagnaþjónustan'); break; }
+      try { data = await getJSON(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 'kortagagnaþjónustan', 30000); break; }
       catch (e) { lastErr = e; }
     }
     if (!data) throw lastErr;
