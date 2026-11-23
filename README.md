@@ -21,6 +21,10 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 - **Hafna leið** ef þér líst ekki á hana: appið finnur strax aðra og stingur ekki upp á svipaðri leið aftur.
 - **Uppáhaldsleiðir:** settu leið í uppáhald (líka gamlar ferðir úr sögunni), gefðu henni nafn og gakktu hana aftur með einum smelli. Appið telur hve oft þú hefur gengið hverja leið.
 
+**Stig og áskoranir**
+- 10 stig á km, tvöföld stig á götum sem þú hefur aldrei gengið, ×1,2 / ×1,5 fyrir 3 / 7 daga í röð og +50% Íslandsbónus fyrir að fara út í roki, rigningu, frosti eða myrkri.
+- Titlar frá Labbakút upp í Goðsögn, og þrjár nýjar áskoranir á hverjum mánudegi (+50 stig hver).
+
 **Yfirlit**
 - Fjöldi ferða, kílómetrar, mínútur og áætluð skref (út frá hæð og meðalhraða hverrar ferðar) fyrir vikuna, mánuðinn, árið eða allt, ásamt meðalvegalengd, lengstu ferð, kílómetrum á nýjum slóðum, dögum í röð, vikuriti og áföngum.
 
