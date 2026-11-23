@@ -1,4 +1,4 @@
-/* Hverfishringur — viðmót og rökfræði appsins.
+/* Spölur (áður Hverfishringur) — viðmót og rökfræði appsins.
  * Treystir á geo.js (GEO) og services.js (osrmRoute, geocode, getWeather, totalAscent, AREA).
  */
 'use strict';
@@ -789,7 +789,7 @@ function shareUrl(coords) {
 $('btn-share').onclick = async () => {
   if (!state.route) return;
   const url = shareUrl(state.route.coords);
-  const text = `${fmtKm(state.route.dist)} km ${state.mode === 'loop' ? 'hringur' : 'leið'} í Hverfishring`;
+  const text = `Spölur: ${fmtKm(state.route.dist)} km ${state.mode === 'loop' ? 'hringur' : 'leið'}`;
   if (navigator.share) { try { await navigator.share({ title: 'Gönguleið', text, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(url); showMsg('Hlekkur á leiðina er kominn á klippiborðið.'); }
   catch { const ta = $('backup'); setTab('log'); ta.hidden = false; ta.value = url; ta.select(); showMsg('Afritaðu hlekkinn.'); }
@@ -798,7 +798,7 @@ $('btn-share').onclick = async () => {
 function toGpx(coords, name, times) {
   const pts = coords.map((p, i) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${times?.[i] ? `<time>${times[i]}</time>` : ''}</trkpt>`).join('');
   const esc = (s) => s.replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' }[c]));
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Hverfishringur" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${pts}</trkseg></trk></gpx>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Spölur" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${pts}</trkseg></trk></gpx>`;
 }
 function downloadText(text, filename, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -807,8 +807,8 @@ function downloadText(text, filename, type) {
 }
 $('btn-gpx').onclick = () => {
   if (!state.route) return;
-  const name = `Hverfishringur ${fmtKm(state.route.dist)} km`;
-  downloadText(toGpx(state.route.coords, name), `hverfishringur-${new Date().toISOString().slice(0, 10)}.gpx`, 'application/gpx+xml');
+  const name = `Spölur ${fmtKm(state.route.dist)} km`;
+  downloadText(toGpx(state.route.coords, name), `spolur-${new Date().toISOString().slice(0, 10)}.gpx`, 'application/gpx+xml');
 };
 
 /* =========================================================
@@ -1296,7 +1296,7 @@ function renderLog() {
       const fav = addFav(w.coords, w.dist, w.mode, w.name);
       w.favId = fav.id; saveWalks(); renderLog(); showMsg(`„${fav.name}" er komin í uppáhaldsleiðir á flipanum Ný leið.`);
     };
-    row.querySelector('[data-a=gpx]').onclick = () => downloadText(toGpx(w.coords, `Hverfishringur ${d.toLocaleDateString('is-IS')}`), `ferd-${w.date.slice(0, 10)}.gpx`, 'application/gpx+xml');
+    row.querySelector('[data-a=gpx]').onclick = () => downloadText(toGpx(w.coords, `Spölur ${d.toLocaleDateString('is-IS')}`), `ferd-${w.date.slice(0, 10)}.gpx`, 'application/gpx+xml');
     const del = row.querySelector('[data-a=del]');
     del.onclick = () => {
       if (!del.classList.contains('danger')) { del.classList.add('danger'); del.textContent = 'Eyða?'; setTimeout(() => { del.classList.remove('danger'); del.textContent = '✕'; }, 3000); return; }

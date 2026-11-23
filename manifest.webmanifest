@@ -1,6 +1,6 @@
 {
-  "name": "Hverfishringur",
-  "short_name": "Hringur",
+  "name": "Spölur",
+  "short_name": "Spölur",
   "description": "Búðu til nýja göngu- eða hlaupaleið og skoðaðu hverfið þitt betur.",
   "start_url": "./",
   "display": "standalone",
