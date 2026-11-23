@@ -112,6 +112,22 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .alt small{flex-basis:100%;font-size:13px;color:var(--muted)}
 .alt small:empty{display:none}
 .alt[aria-pressed=true]{background:var(--surface);box-shadow:0 0 0 2px var(--accent)}
+.sights{display:flex;flex-direction:column;gap:6px}
+.sight{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 10px}
+.sight summary{display:flex;gap:10px;align-items:center;cursor:pointer;list-style:none}
+.sight summary::-webkit-details-marker{display:none}
+.sight-img{flex:0 0 44px;height:44px;border-radius:8px;overflow:hidden;background:var(--surface);display:grid;place-items:center;font-size:22px}
+.sight-img img{width:100%;height:100%;object-fit:cover}
+.sight-t{display:flex;flex-direction:column;min-width:0}
+.sight-t b{font-weight:600;overflow-wrap:anywhere}
+.sight-t small{font-size:12px;color:var(--muted)}
+.sight p{margin:8px 0;font-size:14px;line-height:1.5}
+.sight-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.sight-act a{color:var(--accent)}
+#sight-now .sight{border-color:var(--accent);background:var(--surface)}
+.walk-sights{margin:0 0 8px;font-size:13px}
+.walk-sights summary{cursor:pointer;color:var(--accent);padding:2px 0}
+.walk-sights .sights{margin-top:6px}
 .btn.on{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
 .leaflet-container{background:var(--bg);font-family:var(--font-body)}
 .poi-icon{font-size:20px;line-height:24px;text-align:center;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
@@ -226,6 +242,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
         <label class="lbl">Á leiðinni</label>
         <div id="r-pois" class="pois"></div>
       </div>
+      <div id="sights-wrap" hidden>
+        <label class="lbl">📖 Áhugavert á leiðinni</label>
+        <div id="sights" class="sights"></div>
+      </div>
       <div class="links">
         <button class="btn" id="btn-start">▶ Byrja að ganga</button>
       </div>
@@ -252,7 +272,9 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
         <div class="stat"><b id="t-time">0:00</b><span>tími</span></div>
         <div class="stat"><b id="t-pace">–</b><span>km/klst</span></div>
       </div>
+      <div id="sight-now" class="sights" hidden></div>
       <label class="check"><input type="checkbox" id="chk-voice" checked> Raddleiðsögn</label>
+      <label class="check"><input type="checkbox" id="chk-bell" checked> 🔔 Bjalla þegar ég geng framhjá áhugaverðum stað</label>
       <div class="links">
         <button class="btn sec" id="btn-cancel">Hætta við</button>
         <button class="btn" id="btn-finish">■ Ljúka og vista</button>

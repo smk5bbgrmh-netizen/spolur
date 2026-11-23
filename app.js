@@ -619,6 +619,112 @@ function renderAlts(current) {
   });
 }
 
+/* ---------- Áhugaverðir staðir á leiðinni (Wikipedía) ---------- */
+const SIGHT_NEAR = 70; // metrar frá leiðinni
+const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+/** Finnur Wikipedíugreinar um staði sem leiðin fer framhjá, í röð eftir leiðinni.
+ *  Íslenska Wikipedía fyrst; ensk grein er notuð ef engin íslensk er til um staðinn. */
+async function findSights(coords) {
+  const [s, w, n, e] = GEO.bboxOf(coords), pad = 0.001;
+  const box = [s - pad, w - pad * 2, n + pad, e + pad * 2];
+  const [isG, enG] = await Promise.all(['is', 'en'].map((l) => wikiGeo(l, box).catch(() => [])));
+  const pts = GEO.resample(coords, 20);
+  const place = (g) => { let d = Infinity, idx = 0; pts.forEach((q, i) => { const x = GEO.dist(q, g.p); if (x < d) { d = x; idx = i; } }); return { ...g, d, along: idx * 20 }; };
+  const near = (list) => list.map(place).filter((g) => g.d <= SIGHT_NEAR);
+  const isNear = near(isG), enNear = near(enG);
+  const out = [];
+  const add = (pg, g, lang) => {
+    if (!pg.extract || pg.extract.length < 40) return;
+    if (out.some((o) => o.title === pg.title || (GEO.dist(o.p, g.p) < 40 && o.lang !== lang))) return;
+    out.push({ title: pg.title, lang, text: pg.extract.replace(/\s+/g, ' ').trim(), img: pg.thumbnail?.source || '', url: pg.fullurl || '', p: g.p, along: g.along, d: Math.round(g.d) });
+  };
+  for (const ids of chunk(isNear.map((g) => g.id), 20)) for (const pg of await wikiDetails('is', { ids }).catch(() => [])) add(pg, isNear.find((g) => g.id === pg.pageid), 'is');
+  // Ensku greinarnar: ef til er íslensk útgáfa er hún sótt í staðinn
+  const enPages = [];
+  for (const ids of chunk(enNear.map((g) => g.id), 20)) enPages.push(...await wikiDetails('en', { ids }).catch(() => []));
+  const toIs = enPages.filter((pg) => pg.langlinks?.[0]?.['*'] && !out.some((o) => o.title === pg.langlinks[0]['*']));
+  for (const titles of chunk(toIs.map((pg) => pg.langlinks[0]['*']), 20)) {
+    for (const pg of await wikiDetails('is', { titles }).catch(() => [])) {
+      const en = toIs.find((x) => x.langlinks[0]['*'] === pg.title); if (en) add(pg, enNear.find((g) => g.id === en.pageid), 'is');
+    }
+  }
+  for (const pg of enPages) add(pg, enNear.find((g) => g.id === pg.pageid), 'en');
+  return out.sort((a, b) => a.along - b.along).slice(0, 15);
+}
+function sightCard(s, open = false) {
+  const el = document.createElement('details'); el.className = 'sight'; el.open = open;
+  el.innerHTML = '<summary><span class="sight-img"></span><span class="sight-t"><b></b><small></small></span></summary><p></p><div class="sight-act"><button class="icon-btn" data-a="say">🔊 Hlusta</button><a target="_blank" rel="noopener">Lesa meira á Wikipedíu ↗</a></div>';
+  if (s.img) { const im = document.createElement('img'); im.src = s.img; im.alt = ''; im.loading = 'lazy'; el.querySelector('.sight-img').appendChild(im); } else el.querySelector('.sight-img').textContent = '📖';
+  el.querySelector('b').textContent = s.title;
+  el.querySelector('small').textContent = (s.along != null ? `eftir ${fmtKm(s.along)} km` : '') + (s.lang === 'en' ? ' · á ensku' : '');
+  el.querySelector('p').textContent = s.text;
+  const a = el.querySelector('a'); if (s.url) a.href = s.url; else a.remove();
+  el.querySelector('[data-a=say]').onclick = (ev) => { ev.preventDefault(); sayText(`${s.title}. ${s.text}`, s.lang); };
+  return el;
+}
+function renderSights(r) {
+  const box = $('sights'), wrap = $('sights-wrap');
+  if (r.sights === undefined) { wrap.hidden = false; box.innerHTML = '<p class="small">Leita að áhugaverðum stöðum á leiðinni…</p>'; return; }
+  box.textContent = '';
+  wrap.hidden = !r.sights?.length;
+  for (const s of r.sights || []) {
+    box.appendChild(sightCard(s));
+    L.marker(s.p, { icon: emojiIcon('📖'), title: s.title }).bindPopup(`📖 ${s.title}`).addTo(layers.poi);
+  }
+}
+function loadSights(r) {
+  if (r.sights !== undefined || r.sightsLoading) return;
+  r.sightsLoading = true;
+  findSights(r.coords).then((list) => { r.sights = list; }).catch(() => { r.sights = []; })
+    .finally(() => { r.sightsLoading = false; if (state.route === r && !state.track) renderSights(r); });
+}
+
+/** Les texta upphátt þegar notandinn biður um það (óháð raddleiðsögn). */
+function sayText(text, lang = 'is') {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === 'en' ? 'en-GB' : 'is-IS';
+    if (lang !== 'en') { isVoice ??= speechSynthesis.getVoices().find((v) => v.lang?.toLowerCase().startsWith('is')) || null; if (isVoice) u.voice = isVoice; }
+    speechSynthesis.speak(u);
+  } catch {}
+}
+/** Mjúkt bjölluhljóð (búið til í vafranum, engin hljóðskrá). */
+let audioCtx = null;
+function unlockAudio() { try { audioCtx ??= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); } catch {} }
+function bell() {
+  try {
+    unlockAudio(); const ctx = audioCtx; if (!ctx) return;
+    const t0 = ctx.currentTime;
+    for (const [f, v, at] of [[1046.5, 0.25, 0], [1568, 0.12, 0], [1318.5, 0.2, 0.18], [1975.5, 0.08, 0.18]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + at); g.gain.exponentialRampToValueAtTime(v, t0 + at + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 1.6);
+      o.connect(g).connect(ctx.destination); o.start(t0 + at); o.stop(t0 + at + 1.7);
+    }
+  } catch {}
+  try { navigator.vibrate?.([80, 60, 80]); } catch {}
+}
+/** Á göngu: þegar komið er að áhugaverðum stað hringir bjalla og staðurinn birtist. */
+function checkSights(p) {
+  const r = state.route; if (!r?.sights?.length) return;
+  for (const s of r.sights) {
+    if (s.passed || GEO.dist(p, s.p) > Math.max(50, s.d + 35)) continue;
+    s.passed = true;
+    if ($('chk-bell').checked) bell();
+    const box = $('sight-now'); box.textContent = '';
+    const card = sightCard(s, true);
+    const close = document.createElement('button'); close.className = 'icon-btn'; close.textContent = '✕ Loka';
+    close.onclick = () => { box.hidden = true; };
+    card.querySelector('.sight-act').appendChild(close);
+    box.appendChild(card); box.hidden = false;
+    break;
+  }
+}
+/** Stutt útgáfa til að vista með ferðinni. */
+const sightsForWalk = (list) => (list || []).map(({ title, lang, text, img, url, p, along }) => ({ title, lang, text: text.slice(0, 400), img, url, p, along }));
+
 function drawRoute(r, fit = true) {
   layers.route.clearLayers(); layers.poi.clearLayers();
   const alts = state.alts?.includes(r) ? state.alts : null;
@@ -652,6 +758,7 @@ function drawRoute(r, fit = true) {
     $('r-pois').appendChild(chip);
   }
   $('r-pois-wrap').hidden = !pois.length && !r.stop;
+  renderSights(r); loadSights(r);
 
   updateFavButton();
   const links = mapLinks(r);
@@ -863,7 +970,10 @@ let wakeLock = null;
 $('btn-start').onclick = async () => {
   if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
   const r = state.route; if (!r) return;
-  // Raddleiðsögn þarf að byrja beint úr smellinum (iOS krefst þess)
+  // Raddleiðsögn og hljóð þurfa að byrja beint úr smellinum (iOS krefst þess)
+  unlockAudio();
+  for (const s of r.sights || []) s.passed = false;
+  $('sight-now').hidden = true;
   if (r.steps?.length) startNav(r); else { state.nav = null; speak('Góða ferð'); }
   state.track = { coords: [], startedAt: Date.now(), watch: null, timer: null, line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
   state.track.watch = navigator.geolocation.watchPosition((pos) => {
@@ -871,6 +981,7 @@ $('btn-start').onclick = async () => {
     const p = [pos.coords.latitude, pos.coords.longitude], c = state.track.coords;
     layers.me.clearLayers(); L.marker(p, { icon: dot(css('--walked'), 14) }).addTo(layers.me);
     onNavPosition(p);
+    checkSights(p);
     if (c.length && GEO.dist(c[c.length - 1], p) < 5) return;
     c.push(p); state.track.line.addLatLng(p);
   }, () => showMsg('Missti samband við GPS.', true), { enableHighAccuracy: true });
@@ -896,19 +1007,21 @@ function stopTrack() {
   try { wakeLock?.release(); } catch {} wakeLock = null;
   try { speechSynthesis.cancel(); } catch {}
   layers.track.clearLayers(); layers.me.clearLayers();
-  state.track = null; state.nav = null; $('tracking').hidden = true; $('nav-next').hidden = true;
+  state.track = null; state.nav = null; $('tracking').hidden = true; $('nav-next').hidden = true; $('sight-now').hidden = true;
   return t;
 }
 $('btn-cancel').onclick = () => { stopTrack(); $('result').hidden = !state.route; showMsg(''); };
 $('btn-finish').onclick = () => {
   const t = stopTrack();
   if (!t || t.coords.length < 2) { $('result').hidden = !state.route; return showMsg('Of fáir GPS punktar til að vista. Þú getur notað „Ég gekk þessa leið" í staðinn.', true); }
-  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), favId: state.route?.favId });
+  // Vista staðina sem gengið var framhjá (eða sem eru nálægt GPS-ferlinum)
+  const passed = (state.route?.sights || []).filter((s) => s.passed || t.coords.some((c) => GEO.dist(c, s.p) < 60));
+  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), favId: state.route?.favId, sights: sightsForWalk(passed) });
 };
 $('btn-markdone').onclick = () => {
   if (!state.route) return;
   const sec = Math.round(state.route.dist / 1000 / parseFloat($('in-pace').value) * 3600);
-  addWalk({ coords: state.route.coords, dist: state.route.dist, seconds: sec, tracked: false, date: new Date(Date.now() - sec * 1000).toISOString(), favId: state.route.favId });
+  addWalk({ coords: state.route.coords, dist: state.route.dist, seconds: sec, tracked: false, date: new Date(Date.now() - sec * 1000).toISOString(), favId: state.route.favId, sights: sightsForWalk(state.route.sights) });
 };
 
 /* =========================================================
@@ -1050,6 +1163,16 @@ function renderLog() {
     const st = walkSteps(w);
     row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${st ? ` · ${fmtSteps(st)} skref` : ''}${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
     row.querySelector('.pill').textContent = Math.round((w.novelty ?? 0) * 100) + '% nýtt';
+    // Áhugaverðir staðir sem gengið var framhjá: hægt að lesa aftur eftir ferðina
+    if (w.sights?.length) {
+      const det = document.createElement('details'); det.className = 'walk-sights';
+      det.innerHTML = `<summary>📖 ${w.sights.length} ${w.sights.length === 1 ? 'áhugaverður staður' : 'áhugaverðir staðir'} á leiðinni</summary><div class="sights"></div>`;
+      det.addEventListener('toggle', () => {
+        const box = det.querySelector('.sights');
+        if (det.open && !box.children.length) for (const s of w.sights) box.appendChild(sightCard(s));
+      });
+      queueMicrotask(() => row.after(det));
+    }
     row.querySelector('.info').onclick = () => {
       layers.route.clearLayers(); L.polyline(w.coords, { color: css('--route'), weight: 6 }).addTo(layers.route);
       map.fitBounds(L.polyline(w.coords).getBounds(), { padding: [30, 30] });
@@ -1206,6 +1329,9 @@ $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-s
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
 try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
 $('in-height').addEventListener('change', () => { try { const h = num('in-height'); if (h >= 100 && h <= 230) localStorage.setItem('hverfishringur.height', String(Math.round(h))); } catch {} renderDash(); renderLog(); });
+// Bjöllustillingin er munuð á milli skipta
+try { $('chk-bell').checked = localStorage.getItem('hverfishringur.bell') !== '0'; } catch {}
+$('chk-bell').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.bell', $('chk-bell').checked ? '1' : '0'); } catch {} if ($('chk-bell').checked) bell(); });
 // Barnavagnsstillingin er munuð á milli skipta
 try { $('chk-stroller').checked = localStorage.getItem('hverfishringur.stroller') === '1'; } catch {}
 $('chk-stroller').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.stroller', $('chk-stroller').checked ? '1' : '0'); } catch {} forgetShown(); });

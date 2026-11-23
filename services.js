@@ -76,6 +76,29 @@ async function searchNear(q, p, r) {
   return j.map((x) => ({ p: [parseFloat(x.lat), parseFloat(x.lon)], name: x.name || String(x.display_name || '').split(',')[0] }));
 }
 
+/* ---------- Áhugaverðir staðir og staðreyndir (Wikipedía) ---------- */
+const WIKI = { is: 'https://is.wikipedia.org/w/api.php', en: 'https://en.wikipedia.org/w/api.php' };
+// Greinar sem eru sjaldnast áhugaverðar á göngu (ráðuneyti, sendiráð, fyrirtæki o.þ.h.)
+const WIKI_SKIP = /^(Ministry|Embassy|Cabinet|Consulate|Ráðuneyti)|\((restaurant|company|bar|hotel|shop|business)\)|ráðuneyti\b/i;
+
+/** Wikipedíugreinar með staðsetningu innan reitsins [s, w, n, e]. */
+async function wikiGeo(lang, box) {
+  const bb = [box[2], box[1], box[0], box[3]].map((v) => v.toFixed(5)).join('|');
+  const j = await getJSON(`${WIKI[lang]}?action=query&list=geosearch&gsbbox=${bb}&gslimit=200&gsprop=type&format=json&origin=*`, {}, 'Wikipedía', 15000);
+  if (j.error) throw new Error(j.error.info || 'Wikipedía svaraði ekki.');
+  // Sleppa greinum um heil sveitarfélög eða hverfi (t.d. „Miðborg Reykjavíkur"): þær eru ekki staðir sem gengið er framhjá
+  const AREA_TYPES = /^(city|adm\d?\w*|country|state)$/;
+  return (j.query?.geosearch || []).filter((g) => !WIKI_SKIP.test(g.title) && !AREA_TYPES.test(g.type || '') && !/^(Miðborg|Hverfi)\b/.test(g.title))
+    .map((g) => ({ lang, id: g.pageid, title: g.title, p: [g.lat, g.lon] }));
+}
+/** Inngangur (2–3 setningar), mynd, slóð og íslenskur titill (ef til) fyrir greinar, eftir pageid eða titli. */
+async function wikiDetails(lang, { ids, titles }) {
+  const sel = ids ? `pageids=${ids.join('|')}` : `titles=${titles.map(encodeURIComponent).join('|')}`;
+  const j = await getJSON(`${WIKI[lang]}?action=query&prop=extracts|pageimages|langlinks|info|coordinates&inprop=url&exintro=1&explaintext=1&exsentences=3&exlimit=20` +
+    `&piprop=thumbnail&pithumbsize=200&lllang=is&lllimit=500&redirects=1&${sel}&format=json&origin=*`, {}, 'Wikipedía', 15000);
+  return Object.values(j.query?.pages || {}).filter((pg) => pg.pageid);
+}
+
 /* ---------- Veður ---------- */
 const WIND_NAMES = ['norðan', 'norðaustan', 'austan', 'suðaustan', 'sunnan', 'suðvestan', 'vestan', 'norðvestan'];
 function weatherText(code) {

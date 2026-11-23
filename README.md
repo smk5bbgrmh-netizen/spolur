@@ -14,6 +14,7 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 - **Hvernig leið?** Við sjóinn, græn svæði, forðast stórar umferðargötur, sem minnstar brekkur, sem flestir áhugaverðir staðir eða upplýstar götur og stígar. Þegar dimmt er velur appið sjálfkrafa upplýstar leiðir eftir föngum.
 - **Barnavagn eða hjólastóll:** forðast tröppur og malar- eða moldarstíga (stillingin er munuð).
 - **Áhugaverðir staðir á leiðinni:** kaffihús, listaverk, útsýnisstaðir, söfn, sögustaðir, sundlaugar og fleira, á kortinu og í lista.
+- **📖 Áhugavert á leiðinni:** staðir og staðreyndir úr Wikipedíu (íslenskri fyrst, annars enskri) sem leiðin fer framhjá. Hægt að lesa fyrir ferð, á leiðinni (bjalla hringir þegar gengið er framhjá og „🔊 Hlusta" les textann upphátt) og eftir á í Sögu.
 - **Veður:** hiti, vindur og hálkuviðvörun. Í hvassviðri velur appið leið frá sjónum og lætur þig byrja á móti vindi.
 - **Raddleiðsögn** á íslensku meðan þú gengur, með viðvörun ef þú ferð af leið. Einnig hægt að opna í Google Maps eða Apple Maps.
 - **Deila leið** með hlekk og **sækja sem GPX** (t.d. í Garmin-úr).
