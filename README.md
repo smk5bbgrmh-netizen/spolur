@@ -4,7 +4,8 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 
 ## Hvað appið gerir
 **Ný leið**
-- **Hringur heim** eftir vegalengd, tíma eða hvoru tveggja, eða **leið á aðra endastöð** (með krók ef þú vilt fara lengra).
+- **Hringur heim** eftir vegalengd, tíma eða fjölda skrefa, eða **leið á aðra endastöð** (með krók ef þú vilt fara lengra).
+- **Skref:** út frá hæð þinni og hraða áætlar appið skrefalengdina (um 40–42% af hæð í göngu, lengri í skokki og hlaupi) og þar með vegalengdina. Hæðin er munuð í símanum. Áætluð skref birtast líka fyrir hverja leið.
 - **Taktu mig þangað sem ég hef ekki verið:** hringurinn er beint í átt að ókönnuðum götum.
 - **Forðast gengnar götur:** appið prófar 4–5 leiðir og velur þá sem fer mest um nýjar slóðir. „Annar hringur" gefur nýja tillögu.
 - **Vegalengd:** innan ±10% af óskaðri vegalengd. Ef aðeins tími er gefinn er leiðin allt að 10% styttri, aldrei lengri. Appið forðast að ganga sömu götu eða stíg fram og til baka.

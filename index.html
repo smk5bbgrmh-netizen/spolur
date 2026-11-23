@@ -164,6 +164,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
     <div class="row">
       <div><label class="lbl" for="in-km">Vegalengd (km)</label><input id="in-km" type="number" inputmode="decimal" min="0.5" step="0.5" placeholder="t.d. 5"></div>
       <div><label class="lbl" for="in-min">Tími (mín)</label><input id="in-min" type="number" inputmode="numeric" min="5" step="5" placeholder="t.d. 45"></div>
+      <div><label class="lbl" for="in-steps">Skref</label><input id="in-steps" type="number" inputmode="numeric" min="500" step="500" placeholder="t.d. 8000"></div>
+    </div>
+    <div class="row">
+      <div><label class="lbl" for="in-height">Hæð þín (cm)</label><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
       <div><label class="lbl" for="in-pace">Hraði</label>
         <select id="in-pace">
           <option value="4.5">Rólegt labb</option>
@@ -172,7 +176,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
           <option value="10">Hlaup</option>
         </select></div>
     </div>
-    <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða bæði.</p>
+    <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða skref.</p>
 
     <div>
       <label class="lbl" for="in-pref">Hvernig leið?</label>
@@ -199,6 +203,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div class="stats">
         <div class="stat"><b id="r-km">–</b><span>km</span></div>
         <div class="stat"><b id="r-min">–</b><span>mínútur</span></div>
+        <div class="stat"><b id="r-steps">–</b><span>skref (áætluð)</span></div>
         <div class="stat"><b id="r-new">–</b><span>nýjar slóðir</span></div>
         <div class="stat"><b id="r-up">–</b><span>m hækkun</span></div>
       </div>

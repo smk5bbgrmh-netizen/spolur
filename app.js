@@ -184,8 +184,7 @@ async function routeVia(points) {
  *  má leiðin vera allt að 10% styttri en aldrei lengri (svo hún passi í tímann). */
 function targetSpec() {
   const target = targetMeters();
-  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value);
-  const under = !(km > 0) && min > 0;
+  const under = !(num('in-km') > 0) && !(num('in-steps') > 0) && num('in-min') > 0;
   return under ? { target, aim: target * 0.95, lo: target * (1 - TOL), hi: target, under }
     : { target, aim: target, lo: target * (1 - TOL), hi: target * (1 + TOL), under };
 }
@@ -358,25 +357,50 @@ function cost(r, o) {
   return c;
 }
 
+const num = (id) => parseFloat(String($(id).value).replace(',', '.'));
+/** Skrefalengd sem hlutfall af hæð, eftir hraða. Algeng þumalputtaregla í göngu er ~41% af hæð;
+ *  skrefin lengjast þegar skokkað er eða hlaupið. Þetta er áætlun, ekki nákvæm mæling. */
+const STRIDE = { '4.5': 0.40, '5.5': 0.415, '8': 0.55, '10': 0.65 };
+function strideM() {
+  const h = num('in-height');
+  if (!(h >= 100 && h <= 230)) return 0;
+  return (h / 100) * (STRIDE[$('in-pace').value] || 0.415);
+}
+const fmtSteps = (n) => (Math.round(n / 100) * 100).toLocaleString('is-IS');
+/** Skref gefin en hæð vantar (og ekkert annað markmið sem hægt er að nota). */
+const stepsNeedHeight = () => num('in-steps') > 0 && !strideM() && !(num('in-km') > 0);
+
 function targetMeters() {
-  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value), pace = parseFloat($('in-pace').value);
+  const km = num('in-km'), min = num('in-min'), steps = num('in-steps'), pace = num('in-pace'), stride = strideM();
   if (km > 0) return km * 1000;
-  if (min > 0) return (min / 60) * pace * 1000;
+  if (steps > 0 && stride) return steps * stride;
+  if (min > 0 && !(steps > 0)) return (min / 60) * pace * 1000;
   return 0;
 }
 function updateHint() {
-  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value), pace = parseFloat($('in-pace').value);
-  let t = 'Fylltu inn vegalengd, tíma eða bæði.';
-  if (km > 0 && min > 0) t = `Til að ná ${fmt1(km)} km á ${min} mín þarftu að halda ${fmt1(km / (min / 60))} km/klst.`;
-  else if (km > 0) t = `Um ${Math.round(km / pace * 60)} mínútur á völdum hraða.`;
-  else if (min > 0) t = `Um ${fmt1(min / 60 * pace)} km á völdum hraða.`;
+  const km = num('in-km'), min = num('in-min'), steps = num('in-steps'), pace = num('in-pace'), stride = strideM();
+  let t = 'Fylltu inn vegalengd, tíma eða skref.';
+  if (stepsNeedHeight()) t = 'Settu inn hæð þína (cm) svo appið geti áætlað hve langt skrefin ná.';
+  else if (km > 0 && min > 0) t = `Til að ná ${fmt1(km)} km á ${min} mín þarftu að halda ${fmt1(km / (min / 60))} km/klst.`;
+  else {
+    const m = targetMeters();
+    if (m) {
+      const parts = [];
+      if (!(km > 0)) parts.push(`${fmt1(m / 1000)} km`);
+      if (!(min > 0) || steps > 0) parts.push(`${Math.round(m / 1000 / pace * 60)} mínútur`);
+      if (stride && !(steps > 0)) parts.push(`${fmtSteps(m / stride)} skref`);
+      t = `Um ${parts.join(' og ')} á völdum hraða.`;
+      if (!stride) t += ' Settu inn hæð til að sjá áætluð skref.';
+    }
+  }
   $('target-hint').textContent = t;
 }
 
 async function generate() {
   const target = targetMeters();
   if (!state.start) return showMsg('Veldu upphafsstað: smelltu á kortið, notaðu 📍 Hér eða skrifaðu heimilisfang.', true);
-  if (state.mode === 'loop' && !target) return showMsg('Segðu hvað þú vilt fara langt eða hversu lengi.', true);
+  if (stepsNeedHeight()) { $('in-height').focus(); return showMsg('Settu inn hæð þína (cm) svo appið geti reiknað út hve langt skrefin ná.', true); }
+  if (state.mode === 'loop' && !target) return showMsg('Segðu hvað þú vilt fara langt, hversu lengi eða hve mörg skref.', true);
   if (state.mode === 'dest' && !state.dest) return showMsg('Skrifaðu inn endastöð eða smelltu á kortið.', true);
 
   setBusy(true, 'Sæki götur…'); showMsg('Sæki götur og staði í hverfinu…');
@@ -491,6 +515,8 @@ function drawRoute(r, fit = true) {
   const pace = parseFloat($('in-pace').value);
   $('r-km').textContent = fmtKm(r.dist);
   $('r-min').textContent = Math.round(r.dist / 1000 / pace * 60);
+  const stride = strideM();
+  $('r-steps').textContent = stride ? fmtSteps(r.dist / stride) : '–';
   $('r-new').textContent = r.novelty == null ? '–' : Math.round(r.novelty * 100) + '%';
   $('r-up').textContent = r.ascent == null ? '…' : r.ascent;
   if (r.ascent == null) totalAscent(r.coords).then((a) => { r.ascent = a; if (state.route === r) $('r-up').textContent = a; }).catch(() => { if (state.route === r) $('r-up').textContent = '–'; });
@@ -956,7 +982,8 @@ $('btn-load-area').onclick = async () => {
 $('btn-explore').onclick = () => {
   $('chk-explore').checked = true; $('chk-new').checked = true; setTab('plan');
   if (!state.start) return showMsg('Veldu upphafsstað fyrst, t.d. með 📍 Hér.', true);
-  if (state.mode === 'loop' && !targetMeters()) { $('in-km').focus(); return showMsg('Segðu hvað þú vilt fara langt eða hversu lengi.', true); }
+  if (stepsNeedHeight()) { $('in-height').focus(); return showMsg('Settu inn hæð þína (cm) svo appið geti reiknað út hve langt skrefin ná.', true); }
+  if (state.mode === 'loop' && !targetMeters()) { $('in-km').focus(); return showMsg('Segðu hvað þú vilt fara langt, hversu lengi eða hve mörg skref.', true); }
   generate();
 };
 $('chk-todo').onchange = drawTodo;
@@ -1041,7 +1068,10 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
     forgetShown(); resetRoute(); drawPins();
   };
 }
-for (const id of ['in-km', 'in-min', 'in-pace', 'in-pref']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+// Hæðin er munuð á milli skipta (aðeins á þessu tæki)
+try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
+$('in-height').addEventListener('change', () => { try { const h = num('in-height'); if (h >= 100 && h <= 230) localStorage.setItem('hverfishringur.height', String(Math.round(h))); } catch {} });
 // Barnavagnsstillingin er munuð á milli skipta
 try { $('chk-stroller').checked = localStorage.getItem('hverfishringur.stroller') === '1'; } catch {}
 $('chk-stroller').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.stroller', $('chk-stroller').checked ? '1' : '0'); } catch {} forgetShown(); });
