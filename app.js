@@ -139,29 +139,87 @@ function pickDirection(start, reach, cov) {
   return i * 30 + rand(0, 30);
 }
 
-async function loopCandidate(start, target, cov) {
+/* ---------- Botnlangar: gata eða stígur genginn fram og til baka ---------- */
+/** Finnur staði þar sem leiðin fer inn eftir götu/stíg og sömu leið til baka.
+ *  Skilar {tip: snúningspunktur, junction: punktur rétt áður en leiðin beygir inn, len: metrar gengnir tvisvar}. */
+function findSpurs(coords) {
+  const P = GEO.resample(coords, 10), out = [];
+  for (let t = 2; t < P.length - 2; t++) {
+    let k = 1;
+    while (t - k >= 0 && t + k < P.length && GEO.dist(P[t - k], P[t + k]) < 20) k++;
+    if (k >= 4) { // a.m.k. ~30 m inn og sömu leið til baka
+      out.push({ tip: P[t], junction: P[Math.max(0, t - k - 1)], len: 2 * (k - 1) * 10 });
+      t += k;
+    }
+  }
+  return out;
+}
+const spurLen = (coords) => findSpurs(coords).reduce((a, s) => a + s.len, 0);
+
+/** Leið um punkta; ef hún fer fram og til baka við millipunkt er punkturinn færður
+ *  að gatnamótunum þar sem botnlanginn byrjar og leiðin reiknuð aftur. */
+async function routeVia(points) {
+  let pts = points, r = await osrmRoute(pts);
+  for (let pass = 0; pass < 2; pass++) {
+    const spurs = findSpurs(r.coords).filter((s) => s.len < r.dist * 0.35);
+    if (!spurs.length) break;
+    pts = pts.slice(); let moved = false;
+    for (const s of spurs) {
+      let bi = -1, bd = Infinity;
+      for (let i = 1; i < pts.length - 1; i++) { const d = GEO.dist(pts[i], s.tip); if (d < bd) { bd = d; bi = i; } }
+      if (bi > 0 && bd < 600) { pts[bi] = s.junction; moved = true; }
+    }
+    if (!moved) break;
+    try {
+      const r2 = await osrmRoute(pts);
+      if (spurLen(r2.coords) >= spurLen(r.coords)) break;
+      r = r2;
+    } catch { break; }
+  }
+  r.spur = spurLen(r.coords) / Math.max(1, r.dist); // hlutfall leiðar sem er gengið tvisvar
+  return r;
+}
+
+/** Markmið um vegalengd: ±10% ef vegalengd er gefin; ef aðeins tími er gefinn
+ *  má leiðin vera allt að 10% styttri en aldrei lengri (svo hún passi í tímann). */
+function targetSpec() {
+  const target = targetMeters();
+  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value);
+  const under = !(km > 0) && min > 0;
+  return under ? { target, aim: target * 0.95, lo: target * (1 - TOL), hi: target, under }
+    : { target, aim: target, lo: target * (1 - TOL), hi: target * (1 + TOL), under };
+}
+function scoreDist(r, spec) {
+  r.err = Math.abs(r.dist - spec.aim) / spec.target;
+  r.inBand = r.dist >= spec.lo && r.dist <= spec.hi;
+  return r;
+}
+const better = (a, b) => !b || (a.inBand && !b.inBand) || (a.inBand === b.inBand && a.err + a.spur * 2 < b.err + b.spur * 2);
+
+async function loopCandidate(start, spec, cov) {
+  const target = spec.aim;
   let radius = target / (2 * Math.PI * 1.25); // gatnakerfið er ~25% lengra en beinn hringur
   const dir = pickDirection(start, radius * 2.4, cov);
   const n = target > 6000 ? 4 : 3;
   const jitter = Array.from({ length: n }, () => [rand(-18, 18), rand(0.85, 1.15)]);
   let best = null;
-  for (let it = 0; it < 4; it++) {
+  for (let it = 0; it < 5; it++) {
     const center = GEO.dest(start, dir, radius), back = (dir + 180) % 360;
     const wps = jitter.map(([da, dr], i) => GEO.dest(center, back + (360 / (n + 1)) * (i + 1) + da, radius * dr));
-    const r = await osrmRoute([start, ...wps, start]);
-    r.err = Math.abs(r.dist - target) / target;
-    if (!best || r.err < best.err) best = r;
-    if (r.err <= TOL) break;
+    const r = scoreDist(await routeVia([start, ...wps, start]), spec);
+    if (better(r, best)) best = r;
+    if (r.inBand && r.err <= 0.05 && r.spur < 0.02) break;
     radius *= Math.max(0.5, Math.min(1.8, target / r.dist));
   }
   return best;
 }
 
-async function destCandidate(start, dest, target, cov) {
-  const direct = await osrmRoute([start, dest]);
-  if (!target || target <= direct.dist * 1.08) {
-    direct.err = target ? Math.abs(direct.dist - target) / target : 0;
-    direct.tooShort = !!target && direct.dist > target * 1.1;
+async function destCandidate(start, dest, spec, cov) {
+  const target = spec.aim;
+  const direct = await routeVia([start, dest]);
+  if (!spec.target || direct.dist >= spec.lo) {
+    if (spec.target) scoreDist(direct, spec); else Object.assign(direct, { err: 0, inBand: true });
+    direct.tooShort = !!spec.target && direct.dist > spec.hi;
     return direct;
   }
   const mid = [(start[0] + dest[0]) / 2, (start[1] + dest[1]) / 2], base = GEO.bearing(start, dest);
@@ -178,12 +236,11 @@ async function destCandidate(start, dest, target, cov) {
   const along = rand(-0.25, 0.25) * GEO.dist(start, dest), half = GEO.dist(start, dest) / 2;
   let h = Math.sqrt(Math.max(0, (target / 2.5) ** 2 - half ** 2)) || target / 5;
   let best = null;
-  for (let it = 0; it < 4; it++) {
+  for (let it = 0; it < 5; it++) {
     const via = GEO.dest(GEO.dest(mid, base, along), base + side, h);
-    const r = await osrmRoute([start, via, dest]);
-    r.err = Math.abs(r.dist - target) / target;
-    if (!best || r.err < best.err) best = r;
-    if (r.err <= TOL) break;
+    const r = scoreDist(await routeVia([start, via, dest]), spec);
+    if (better(r, best)) best = r;
+    if (r.inBand && r.err <= 0.05 && r.spur < 0.02) break;
     h *= Math.max(0.4, Math.min(2, (target - direct.dist * 0.6) / Math.max(1, r.dist - direct.dist * 0.6)));
   }
   return best;
@@ -224,7 +281,8 @@ function rejectedSimilarity(r, rejectedCells) {
   return best;
 }
 function cost(r, o) {
-  let c = r.err * 3 + r.backtrack * 1.5;
+  let c = r.err * 3 + r.backtrack * 1.5 + (r.spur || 0) * 12; // fram-og-til-baka er mjög óæskilegt
+  if (!r.inBand) c += 10;                                       // utan 10% marka: aðeins ef ekkert annað finnst
   c += r.rejectSim > 0.5 ? 5 * r.rejectSim : (r.rejectSim || 0) * 1.5; // forðast leiðir sem var hafnað
   if (o.avoid) c += (1 - r.novelty) * 1.2;
   if (o.pref === 'sea') c -= r.sea * 2;
@@ -272,8 +330,14 @@ async function generate() {
     const seen = new Set(visited()); for (const c of state.shown) for (const k of GEO.cellsOf(c)) seen.add(k);
     const cov = AREA.streets.size ? AREA.coverage(visited()) : null;
     const n = pref || $('chk-explore').checked ? 5 : 4;
-    const all = await Promise.all(Array.from({ length: n }, () =>
-      (state.mode === 'loop' ? loopCandidate(state.start, target, cov) : destCandidate(state.start, state.dest, target, cov)).catch((e) => ({ error: e }))));
+    const spec = targetSpec();
+    const batch = (m = n) => Promise.all(Array.from({ length: m }, () =>
+      (state.mode === 'loop' ? loopCandidate(state.start, spec, cov) : destCandidate(state.start, state.dest, spec, cov)).catch((e) => ({ error: e }))));
+    let all = await batch();
+    // Ef engin leið er innan 10% eða allar fara fram og til baka: reyna aðra umferð
+    if (all.some((r) => !r.error) && !all.some((r) => !r.error && r.inBand && r.spur < 0.03) && !all.some((r) => r.tooShort)) {
+      showMsg('Leita að betri leið…'); all = all.concat(await batch(3));
+    }
     const results = all.filter((r) => !r.error);
     if (!results.length) throw all[0].error;
     const rejectedCells = state.rejected.map((enc) => GEO.cellsOf(GEO.decode(enc), 1, 30));
@@ -287,7 +351,8 @@ async function generate() {
     $('shared-banner').hidden = true;
     drawRoute(best);
     if (best.tooShort) notes.unshift('Beina leiðin er lengri en markmiðið þitt.');
-    else if (best.err > TOL) notes.unshift('Fann ekki leið sem passar alveg, þetta er næst því.');
+    else if (!best.inBand) notes.unshift(spec.under ? 'Fann ekki leið sem passar í tímann, þetta er næst því.' : 'Fann ekki leið innan 10% af vegalengdinni, þetta er næst því.');
+    if (best.spur >= 0.03) notes.push('Á leiðinni er stuttur kafli sem er genginn fram og til baka.');
     if (state.weather?.windy && state.mode === 'loop') notes.push(`Leiðin byrjar á móti ${state.weather.windName}áttinni.`);
     showMsg(['Tilbúið.', ...notes].join(' '));
   } catch (e) {

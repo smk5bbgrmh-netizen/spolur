@@ -22,7 +22,7 @@ async function getJSON(url, opts, what, timeoutMs = 20000) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try { res = await fetch(url, { ...opts, signal: ctrl.signal }); }
   catch (e) {
-    if (ctrl.signal.aborted) throw new Error(`${what} svarar ekki núna. Reyndu aftur eftir smá stund.`);
+    if (ctrl.signal.aborted) throw new Error(`${what[0].toUpperCase() + what.slice(1)} svarar ekki núna. Reyndu aftur eftir smá stund.`);
     throw new Error(`Næ ekki sambandi við ${what}. Athugaðu nettenginguna.`);
   } finally { clearTimeout(timer); }
   if (res.status === 429) throw new Error(`${what} er upptekin. Reyndu aftur eftir smá stund.`);
@@ -31,7 +31,15 @@ async function getJSON(url, opts, what, timeoutMs = 20000) {
 }
 
 /* ---------- Leiðir ---------- */
-async function osrmRoute(points) {
+// Ókeypis leiðaþjónustan lokar tímabundið ef of margar fyrirspurnir koma í einu: hámark 3 samtímis.
+let osrmActive = 0; const osrmQueue = [];
+async function osrmSlot(fn) {
+  if (osrmActive >= 3) await new Promise((res) => osrmQueue.push(res));
+  osrmActive++;
+  try { return await fn(); } finally { osrmActive--; osrmQueue.shift()?.(); }
+}
+function osrmRoute(points) { return osrmSlot(() => osrmRouteNow(points)); }
+async function osrmRouteNow(points) {
   const coords = points.map((p) => `${p[1].toFixed(6)},${p[0].toFixed(6)}`).join(';');
   const j = await getJSON(`${API.osrm}${coords}?overview=full&geometries=geojson&steps=true&continue_straight=false`, {}, 'leiðaþjónustan');
   if (j.code !== 'Ok' || !j.routes?.length) throw new Error('Engin gönguleið fannst héðan.');
