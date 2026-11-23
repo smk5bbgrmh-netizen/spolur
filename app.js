@@ -185,7 +185,7 @@ async function routeVia(points, keep = []) {
  *  má leiðin vera allt að 10% styttri en aldrei lengri (svo hún passi í tímann). */
 function targetSpec() {
   const target = targetMeters();
-  const under = !(num('in-km') > 0) && !(num('in-steps') > 0) && num('in-min') > 0;
+  const under = goalSource() === 'in-min';
   return under ? { target, aim: target * 0.95, lo: target * (1 - TOL), hi: target, under }
     : { target, aim: target, lo: target * (1 - TOL), hi: target * (1 + TOL), under };
 }
@@ -461,30 +461,47 @@ function walkSteps(w) {
 }
 const fmtSteps = (n) => (Math.round(n / 100) * 100).toLocaleString('is-IS');
 /** Skref gefin en hæð vantar (og ekkert annað markmið sem hægt er að nota). */
-const stepsNeedHeight = () => num('in-steps') > 0 && !strideM() && !(num('in-km') > 0);
+/* Markmiðið kemur úr þeim reit sem notandinn skrifaði síðast í (km, mínútur eða skref);
+ * hinir tveir fyllast sjálfkrafa út frá hraða og hæð. */
+const GOAL_FIELDS = { 'in-km': 'km', 'in-min': 'min', 'in-steps': 'steps' };
+function goalSource() {
+  // Ef notandinn tæmdi markmiðsreitinn er ekkert markmið (og hinir reitirnir tæmast líka)
+  if (state.goalSrc) return num(state.goalSrc) > 0 ? state.goalSrc : null;
+  // Ef ekkert hefur verið skrifað enn (t.d. eftir endurhleðslu): fyrsti útfylltur reitur
+  return Object.keys(GOAL_FIELDS).find((id) => num(id) > 0) || null;
+}
+const stepsNeedHeight = () => goalSource() === 'in-steps' && !strideM();
 
 function targetMeters() {
-  const km = num('in-km'), min = num('in-min'), steps = num('in-steps'), pace = num('in-pace'), stride = strideM();
-  if (km > 0) return km * 1000;
-  if (steps > 0 && stride) return steps * stride;
-  if (min > 0 && !(steps > 0)) return (min / 60) * pace * 1000;
+  const src = goalSource(), v = src ? num(src) : 0, pace = num('in-pace'), stride = strideM();
+  if (src === 'in-km') return v * 1000;
+  if (src === 'in-min') return (v / 60) * pace * 1000;
+  if (src === 'in-steps') return stride ? v * stride : 0;
   return 0;
 }
+/** Fyllir hina reitina út frá markmiðinu (og tæmir þá ef markmiðið var tæmt). */
+function syncGoalFields() {
+  const src = goalSource(), m = targetMeters(), pace = num('in-pace'), stride = strideM();
+  for (const id of Object.keys(GOAL_FIELDS)) {
+    const el = $(id);
+    el.classList.toggle('auto', !!src && id !== src);
+    if (id === src) continue;
+    if (!m) { el.value = ''; continue; }
+    if (id === 'in-km') el.value = (m / 1000).toFixed(1);
+    if (id === 'in-min') el.value = String(Math.round(m / 1000 / pace * 60));
+    if (id === 'in-steps') el.value = stride ? String(Math.round(m / stride / 100) * 100) : '';
+  }
+}
 function updateHint() {
-  const km = num('in-km'), min = num('in-min'), steps = num('in-steps'), pace = num('in-pace'), stride = strideM();
-  let t = 'Fylltu inn vegalengd, tíma eða skref.';
+  syncGoalFields();
+  const src = goalSource(), stride = strideM();
+  const from = { 'in-km': 'vegalengdina', 'in-min': 'tímann', 'in-steps': 'skrefin' }[src];
+  let t = 'Fylltu inn vegalengd, tíma eða skref – hitt reiknast sjálfkrafa.';
   if (stepsNeedHeight()) t = 'Settu inn hæð þína (cm) svo appið geti áætlað hve langt skrefin ná.';
-  else if (km > 0 && min > 0) t = `Til að ná ${fmt1(km)} km á ${min} mín þarftu að halda ${fmt1(km / (min / 60))} km/klst.`;
-  else {
-    const m = targetMeters();
-    if (m) {
-      const parts = [];
-      if (!(km > 0)) parts.push(`${fmt1(m / 1000)} km`);
-      if (!(min > 0) || steps > 0) parts.push(`${Math.round(m / 1000 / pace * 60)} mínútur`);
-      if (stride && !(steps > 0)) parts.push(`${fmtSteps(m / stride)} skref`);
-      t = `Um ${parts.join(' og ')} á völdum hraða.`;
-      if (!stride) t += ' Settu inn hæð til að sjá áætluð skref.';
-    }
+  else if (src) {
+    t = `Leiðin miðast við ${from}; hitt er áætlað út frá völdum hraða${stride ? ' og hæð' : ''}.`;
+    if (src === 'in-min') t += ' Leiðin verður ekki lengri en tíminn leyfir.';
+    if (!stride) t += ' Settu inn hæð til að sjá áætluð skref.';
   }
   $('target-hint').textContent = t;
 }
@@ -1183,6 +1200,7 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
     forgetShown(); resetRoute(); drawPins();
   };
 }
+for (const id of Object.keys(GOAL_FIELDS)) $(id).addEventListener('input', () => { state.goalSrc = id; });
 for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref', 'in-stop', 'stop-input']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
 $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-stop').value !== 'addr'; if (!$('stop-input').hidden) $('stop-input').focus(); });
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)

@@ -41,6 +41,7 @@ label.lbl{display:block;font-size:12px;font-weight:600;color:var(--muted);text-t
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .row>*{flex:1 1 0;min-width:0}
 input,select,textarea{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 11px}
+input.auto{color:var(--muted);font-style:italic}
 input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{flex:1;border:0;background:var(--bg);color:var(--fg);font:500 14px var(--font-body);padding:10px 6px;cursor:pointer}
@@ -177,7 +178,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
           <option value="10">Hlaup</option>
         </select></div>
     </div>
-    <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða skref.</p>
+    <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða skref – hitt reiknast sjálfkrafa.</p>
 
     <div>
       <label class="lbl" for="in-pref">Hvernig leið?</label>
