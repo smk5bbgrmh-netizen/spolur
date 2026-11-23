@@ -1,0 +1,891 @@
+/* Hverfishringur — viðmót og rökfræði appsins.
+ * Treystir á geo.js (GEO) og services.js (osrmRoute, geocode, getWeather, totalAscent, AREA).
+ */
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const fmt1 = (v) => v.toLocaleString('is-IS', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmtKm = (m) => fmt1(m / 1000);
+const ll = (p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`;
+const STORE = 'hverfishringur.walks.v1';
+const TOL = 0.10; // ±10% frá óskaðri vegalengd telst í lagi
+
+/* =========================================================
+ * Ástand og geymsla
+ * ========================================================= */
+const state = {
+  start: null, dest: null, mode: 'loop', route: null, shown: [], walks: loadWalks(),
+  track: null, nav: null, weather: null, weatherAt: null, tab: 'plan', period: 'all',
+  favs: loadList('hverfishringur.favs.v1'), rejected: loadList('hverfishringur.rejected.v1'),
+};
+function loadList(key) { try { return JSON.parse(localStorage.getItem(key)) || []; } catch { return []; } }
+function saveList(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { showMsg('Minni tækisins er fullt.', true); } }
+const saveFavs = () => saveList('hverfishringur.favs.v1', state.favs);
+const saveRejected = () => saveList('hverfishringur.rejected.v1', state.rejected);
+function loadWalks() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; } }
+function saveWalks() {
+  try { localStorage.setItem(STORE, JSON.stringify(state.walks)); }
+  catch { showMsg('Minni tækisins er fullt. Afritaðu söguna og eyddu gömlum ferðum.', true); }
+}
+let visitedCache = null;
+function visited() {
+  if (!visitedCache) { visitedCache = new Set(); for (const w of state.walks) for (const k of GEO.cellsOf(w.coords)) visitedCache.add(k); }
+  return visitedCache;
+}
+const walksChanged = () => { visitedCache = null; saveWalks(); drawHistory(); renderLog(); renderDash(); renderFavs(); if (state.tab === 'area') renderArea(); };
+
+/* =========================================================
+ * Kort
+ * ========================================================= */
+const map = L.map('map', { zoomControl: false }).setView([64.1355, -21.8954], 13);
+L.control.zoom({ position: 'topright' }).addTo(map);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const layers = {};
+for (const k of ['todo', 'history', 'route', 'poi', 'track', 'pins', 'me']) layers[k] = L.layerGroup().addTo(map);
+const dot = (color, size = 16) => L.divIcon({ className: '', html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+const emojiIcon = (e) => L.divIcon({ className: 'poi-icon', html: e, iconSize: [24, 24], iconAnchor: [12, 12] });
+
+function drawPins() {
+  layers.pins.clearLayers();
+  if (state.start) L.marker(state.start, { icon: dot(css('--accent')), title: 'Byrjun' }).addTo(layers.pins);
+  if (state.mode === 'dest' && state.dest) L.marker(state.dest, { icon: dot(css('--route')), title: 'Endastöð' }).addTo(layers.pins);
+}
+function drawHistory() {
+  layers.history.clearLayers();
+  if (!$('chk-all').checked || !state.walks.length) return;
+  L.polyline(state.walks.map((w) => w.coords), { color: css('--walked'), weight: 4, opacity: 0.45, interactive: false }).addTo(layers.history);
+}
+function drawTodo() {
+  layers.todo.clearLayers();
+  if (state.tab !== 'area' || !$('chk-todo').checked || !AREA.streets.size) return;
+  const todo = [], done = [];
+  for (const s of AREA.streets.values()) (s.explored ? done : todo).push(s.coords);
+  if (todo.length) L.polyline(todo, { color: css('--todo'), weight: 3, opacity: 0.85, dashArray: '4 5', interactive: false }).addTo(layers.todo);
+}
+
+/* =========================================================
+ * Smá viðmótshjálp
+ * ========================================================= */
+function showMsg(text, err = false, id = 'msg') { const m = $(id); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', !!err); }
+function setBusy(b, label = 'Reikna…') {
+  for (const id of ['btn-gen', 'btn-again', 'btn-explore']) $(id).disabled = b;
+  $('btn-gen').textContent = b ? label : 'Búa til leið';
+}
+function resetRoute() {
+  state.route = null; layers.route.clearLayers(); layers.poi.clearLayers(); $('result').hidden = true;
+}
+function forgetShown() { state.shown = []; }
+
+/* =========================================================
+ * Upphafsstaður, endastöð og veður
+ * ========================================================= */
+function setStart(p, label) {
+  state.start = p; if (label) $('start-input').value = label;
+  forgetShown(); resetRoute(); drawPins(); loadWeather(p);
+}
+function setDest(p, label) { state.dest = p; if (label) $('dest-input').value = label; forgetShown(); resetRoute(); drawPins(); }
+
+async function loadWeather(p) {
+  if (state.weatherAt && GEO.dist(state.weatherAt.p, p) < 3000 && Date.now() - state.weatherAt.t < 15 * 60e3) return;
+  try {
+    const w = await getWeather(p);
+    state.weather = w; state.weatherAt = { p, t: Date.now() };
+    renderWeather();
+  } catch { /* veður er aukaatriði; appið virkar án þess */ }
+}
+function renderWeather() {
+  const w = state.weather, el = $('weather');
+  if (!w) { el.hidden = true; return; }
+  const parts = [`<b>${Math.round(w.temp)}°</b>`, `<span>${w.text}</span>`, `<span>${Math.round(w.wind)} m/s ${w.windName}${w.gust >= w.wind + 4 ? `, hviður ${Math.round(w.gust)}` : ''}</span>`];
+  const notes = [];
+  if (w.storm) notes.push('⚠ Stormur. Íhugaðu að fresta göngunni.');
+  else if (w.windy) notes.push('💨 Hvasst. Appið velur leið frá sjónum og lætur þig byrja á móti vindi svo þú fáir hann í bakið heim.');
+  if (w.ice) notes.push('🧊 Hálkuhætta: hiti nálægt frostmarki og úrkoma nýlega. Farðu varlega.');
+  el.innerHTML = parts.join('') + notes.map((n) => `<div style="flex-basis:100%;font-size:13px">${n}</div>`).join('');
+  el.classList.toggle('alert', !!notes.length);
+  el.hidden = false;
+}
+
+/* =========================================================
+ * Gögn um hverfið (götur, græn svæði, sjór, staðir)
+ * ========================================================= */
+function boxAround(p, r) {
+  const dLat = r / 110540, dLng = r / (111320 * Math.cos(p[0] * Math.PI / 180));
+  // Námundað út á fast net svo fleiri leiðir nýti sömu gögn
+  const gLat = 0.01, gLng = 0.02;
+  return [Math.floor((p[0] - dLat) / gLat) * gLat, Math.floor((p[1] - dLng) / gLng) * gLng, Math.ceil((p[0] + dLat) / gLat) * gLat, Math.ceil((p[1] + dLng) / gLng) * gLng];
+}
+async function ensureArea(p, r) { return AREA.load(boxAround(p, Math.min(r, 6000))); }
+
+/* =========================================================
+ * Leiðasmíði
+ * ========================================================= */
+/** Velur stefnu fyrir hringinn, með áherslu á svæði með ókönnuðum götum. */
+function pickDirection(start, reach, cov) {
+  if (!$('chk-explore').checked || !cov) return rand(0, 360);
+  const w = new Array(12).fill(0);
+  for (const s of cov.unexplored) {
+    const p = s.coords[s.coords.length >> 1], d = GEO.dist(start, p);
+    if (d < 80 || d > reach) continue;
+    w[Math.floor(GEO.bearing(start, p) / 30) % 12] += s.len;
+  }
+  const total = w.reduce((a, b) => a + b, 0);
+  if (!total) return rand(0, 360);
+  const sq = w.map((v) => (v / total) ** 2 + 0.01), sum = sq.reduce((a, b) => a + b, 0);
+  let x = Math.random() * sum, i = 0;
+  while (x > sq[i] && i < 11) { x -= sq[i]; i++; }
+  return i * 30 + rand(0, 30);
+}
+
+async function loopCandidate(start, target, cov) {
+  let radius = target / (2 * Math.PI * 1.25); // gatnakerfið er ~25% lengra en beinn hringur
+  const dir = pickDirection(start, radius * 2.4, cov);
+  const n = target > 6000 ? 4 : 3;
+  const jitter = Array.from({ length: n }, () => [rand(-18, 18), rand(0.85, 1.15)]);
+  let best = null;
+  for (let it = 0; it < 4; it++) {
+    const center = GEO.dest(start, dir, radius), back = (dir + 180) % 360;
+    const wps = jitter.map(([da, dr], i) => GEO.dest(center, back + (360 / (n + 1)) * (i + 1) + da, radius * dr));
+    const r = await osrmRoute([start, ...wps, start]);
+    r.err = Math.abs(r.dist - target) / target;
+    if (!best || r.err < best.err) best = r;
+    if (r.err <= TOL) break;
+    radius *= Math.max(0.5, Math.min(1.8, target / r.dist));
+  }
+  return best;
+}
+
+async function destCandidate(start, dest, target, cov) {
+  const direct = await osrmRoute([start, dest]);
+  if (!target || target <= direct.dist * 1.08) {
+    direct.err = target ? Math.abs(direct.dist - target) / target : 0;
+    direct.tooShort = !!target && direct.dist > target * 1.1;
+    return direct;
+  }
+  const mid = [(start[0] + dest[0]) / 2, (start[1] + dest[1]) / 2], base = GEO.bearing(start, dest);
+  // Velja hlið þar sem fleiri götur eru ókannaðar
+  let side = Math.random() < 0.5 ? 90 : -90;
+  if ($('chk-explore').checked && cov) {
+    let l = 1, r = 1;
+    for (const s of cov.unexplored) {
+      const p = s.coords[0]; if (GEO.dist(mid, p) > target / 2) continue;
+      const rel = (GEO.bearing(mid, p) - base + 360) % 360; if (rel < 180) r += s.len; else l += s.len;
+    }
+    side = Math.random() < r / (l + r) ? 90 : -90;
+  }
+  const along = rand(-0.25, 0.25) * GEO.dist(start, dest), half = GEO.dist(start, dest) / 2;
+  let h = Math.sqrt(Math.max(0, (target / 2.5) ** 2 - half ** 2)) || target / 5;
+  let best = null;
+  for (let it = 0; it < 4; it++) {
+    const via = GEO.dest(GEO.dest(mid, base, along), base + side, h);
+    const r = await osrmRoute([start, via, dest]);
+    r.err = Math.abs(r.dist - target) / target;
+    if (!best || r.err < best.err) best = r;
+    if (r.err <= TOL) break;
+    h *= Math.max(0.4, Math.min(2, (target - direct.dist * 0.6) / Math.max(1, r.dist - direct.dist * 0.6)));
+  }
+  return best;
+}
+
+/** Mælir eiginleika leiðar: nýjar slóðir, endurtekning, sjór, gróður, umferð, staðir. */
+function analyze(r, seen) {
+  const pts = GEO.resample(r.coords, 20), last = new Map();
+  let fresh = 0, repeat = 0, sea = 0, green = 0, major = 0;
+  pts.forEach((p, i) => {
+    const k = GEO.cellKey(p);
+    if (!seen.has(k)) fresh++;
+    if (last.has(k) && i - last.get(k) > 6) repeat++;
+    last.set(k, i);
+    if (AREA.waterCells.has(k)) sea++;
+    if (AREA.majorCells.has(k)) major++;
+    if (i % 3 === 0 && AREA.inGreen(p)) green += 3;
+  });
+  const n = Math.max(1, pts.length);
+  Object.assign(r, { novelty: fresh / n, backtrack: repeat / n, sea: sea / n, green: Math.min(1, green / n), major: major / n, pois: poisNear(r.coords) });
+  return r;
+}
+function poisNear(coords) {
+  if (!AREA.pois.size) return [];
+  const cells = GEO.cellsOf(coords, 1), seen = new Set(), out = [];
+  for (const p of AREA.pois.values()) {
+    if (!cells.has(GEO.cellKey(p.p))) continue;
+    const key = p.label + '|' + (p.name || p.id);
+    if (!seen.has(key)) { seen.add(key); out.push(p); }
+  }
+  return out;
+}
+/** Hve líkt leiðin er höfnuðum leiðum (0–1). */
+function rejectedSimilarity(r, rejectedCells) {
+  if (!rejectedCells.length) return 0;
+  const mine = GEO.cellsOf(r.coords, 0, 30); let best = 0;
+  for (const set of rejectedCells) { let hit = 0; for (const k of mine) if (set.has(k)) hit++; best = Math.max(best, hit / Math.max(1, mine.size)); }
+  return best;
+}
+function cost(r, o) {
+  let c = r.err * 3 + r.backtrack * 1.5;
+  c += r.rejectSim > 0.5 ? 5 * r.rejectSim : (r.rejectSim || 0) * 1.5; // forðast leiðir sem var hafnað
+  if (o.avoid) c += (1 - r.novelty) * 1.2;
+  if (o.pref === 'sea') c -= r.sea * 2;
+  if (o.pref === 'green') c -= r.green * 2;
+  if (o.pref === 'quiet') c += r.major * 2.5;
+  if (o.pref === 'flat') c += (r.ascent || 0) / Math.max(1, r.dist / 1000) / 25;
+  if (o.pref === 'poi') c -= Math.min(r.pois.length, 10) * 0.12;
+  if (o.weather?.windy) {
+    if (o.pref !== 'sea') c += r.sea * 1.2;
+    if (state.mode === 'loop') c += GEO.angleDiff(GEO.bearing(r.coords[0], GEO.along(r.coords, 0.3)), o.weather.windFrom) / 180 * 0.6;
+  }
+  return c;
+}
+
+function targetMeters() {
+  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value), pace = parseFloat($('in-pace').value);
+  if (km > 0) return km * 1000;
+  if (min > 0) return (min / 60) * pace * 1000;
+  return 0;
+}
+function updateHint() {
+  const km = parseFloat($('in-km').value.replace(',', '.')), min = parseFloat($('in-min').value), pace = parseFloat($('in-pace').value);
+  let t = 'Fylltu inn vegalengd, tíma eða bæði.';
+  if (km > 0 && min > 0) t = `Til að ná ${fmt1(km)} km á ${min} mín þarftu að halda ${fmt1(km / (min / 60))} km/klst.`;
+  else if (km > 0) t = `Um ${Math.round(km / pace * 60)} mínútur á völdum hraða.`;
+  else if (min > 0) t = `Um ${fmt1(min / 60 * pace)} km á völdum hraða.`;
+  $('target-hint').textContent = t;
+}
+
+async function generate() {
+  const target = targetMeters();
+  if (!state.start) return showMsg('Veldu upphafsstað: smelltu á kortið, notaðu 📍 Hér eða skrifaðu heimilisfang.', true);
+  if (state.mode === 'loop' && !target) return showMsg('Segðu hvað þú vilt fara langt eða hversu lengi.', true);
+  if (state.mode === 'dest' && !state.dest) return showMsg('Skrifaðu inn endastöð eða smelltu á kortið.', true);
+
+  setBusy(true, 'Sæki götur…'); showMsg('Sæki götur og staði í hverfinu…');
+  const notes = [];
+  try {
+    const span = state.mode === 'loop' ? Math.max(1500, target * 0.45) : Math.max(1500, GEO.dist(state.start, state.dest) * 0.75 + target * 0.25);
+    const center = state.mode === 'loop' ? state.start : [(state.start[0] + state.dest[0]) / 2, (state.start[1] + state.dest[1]) / 2];
+    try { await ensureArea(center, span); } catch { notes.push('Náði ekki í götugögn, svo óskir um leið og ókannaðar götur eru ekki teknar með.'); }
+
+    setBusy(true, 'Reikna leiðir…'); showMsg('Prófa nokkrar leiðir…');
+    const pref = $('in-pref').value, avoid = $('chk-new').checked;
+    const seen = new Set(visited()); for (const c of state.shown) for (const k of GEO.cellsOf(c)) seen.add(k);
+    const cov = AREA.streets.size ? AREA.coverage(visited()) : null;
+    const n = pref || $('chk-explore').checked ? 5 : 4;
+    const all = await Promise.all(Array.from({ length: n }, () =>
+      (state.mode === 'loop' ? loopCandidate(state.start, target, cov) : destCandidate(state.start, state.dest, target, cov)).catch((e) => ({ error: e }))));
+    const results = all.filter((r) => !r.error);
+    if (!results.length) throw all[0].error;
+    const rejectedCells = state.rejected.map((enc) => GEO.cellsOf(GEO.decode(enc), 1, 30));
+    results.forEach((r) => { analyze(r, seen); r.rejectSim = rejectedSimilarity(r, rejectedCells); });
+    if (pref === 'flat') await Promise.all(results.map(async (r) => { try { r.ascent = await totalAscent(r.coords); } catch { r.ascent = 0; } }));
+    const opts = { avoid, pref, weather: state.weather };
+    results.sort((a, b) => cost(a, opts) - cost(b, opts));
+
+    const best = results[0];
+    state.route = best; state.shown.push(best.coords);
+    $('shared-banner').hidden = true;
+    drawRoute(best);
+    if (best.tooShort) notes.unshift('Beina leiðin er lengri en markmiðið þitt.');
+    else if (best.err > TOL) notes.unshift('Fann ekki leið sem passar alveg, þetta er næst því.');
+    if (state.weather?.windy && state.mode === 'loop') notes.push(`Leiðin byrjar á móti ${state.weather.windName}áttinni.`);
+    showMsg(['Tilbúið.', ...notes].join(' '));
+  } catch (e) {
+    showMsg(e.message || String(e), true);
+  } finally { setBusy(false); }
+}
+
+/* =========================================================
+ * Birting leiðar, kortaöpp, deiling og GPX
+ * ========================================================= */
+function drawRoute(r) {
+  layers.route.clearLayers(); layers.poi.clearLayers();
+  L.polyline(r.coords, { color: css('--route'), weight: 6, opacity: 0.9 }).addTo(layers.route);
+  map.fitBounds(L.polyline(r.coords).getBounds(), { padding: [30, 30] });
+  const pace = parseFloat($('in-pace').value);
+  $('r-km').textContent = fmtKm(r.dist);
+  $('r-min').textContent = Math.round(r.dist / 1000 / pace * 60);
+  $('r-new').textContent = r.novelty == null ? '–' : Math.round(r.novelty * 100) + '%';
+  $('r-up').textContent = r.ascent == null ? '…' : r.ascent;
+  if (r.ascent == null) totalAscent(r.coords).then((a) => { r.ascent = a; if (state.route === r) $('r-up').textContent = a; }).catch(() => { if (state.route === r) $('r-up').textContent = '–'; });
+
+  const pois = (r.pois || []).slice(0, 10);
+  $('r-pois').textContent = '';
+  for (const p of pois) {
+    L.marker(p.p, { icon: emojiIcon(p.icon), title: p.name || p.label }).bindPopup(`${p.icon} ${p.name || p.label}`).addTo(layers.poi);
+    const chip = document.createElement('span'); chip.className = 'poi'; chip.textContent = `${p.icon} ${p.name || p.label}`;
+    $('r-pois').appendChild(chip);
+  }
+  $('r-pois-wrap').hidden = !pois.length;
+
+  updateFavButton();
+  const links = mapLinks(r);
+  $('lnk-google').href = links.google; $('lnk-apple').href = links.apple;
+  $('result').hidden = false;
+}
+
+function viaPoints(coords, n) {
+  const total = GEO.length(coords), out = []; let acc = 0, next = total / (n + 1);
+  for (let i = 1; i < coords.length - 1 && out.length < n; i++) {
+    acc += GEO.dist(coords[i - 1], coords[i]);
+    if (acc >= next) { out.push(coords[i]); next += total / (n + 1); }
+  }
+  return out;
+}
+function mapLinks(r) {
+  const s = r.coords[0], e = r.coords[r.coords.length - 1];
+  const g = viaPoints(r.coords, 8);
+  const google = `https://www.google.com/maps/dir/?api=1&origin=${ll(s)}&destination=${ll(e)}&travelmode=walking&waypoints=${g.map(ll).join('%7C')}`;
+  const a = viaPoints(r.coords, 6);
+  const apple = `https://maps.apple.com/?saddr=${ll(s)}&daddr=${[...a, e].map(ll).join('+to:')}&dirflg=w`;
+  return { google, apple };
+}
+
+function shareUrl(coords) {
+  return location.origin + location.pathname + '#leid=' + encodeURIComponent(GEO.encode(GEO.simplify(coords, 4)));
+}
+$('btn-share').onclick = async () => {
+  if (!state.route) return;
+  const url = shareUrl(state.route.coords);
+  const text = `${fmtKm(state.route.dist)} km ${state.mode === 'loop' ? 'hringur' : 'leið'} í Hverfishring`;
+  if (navigator.share) { try { await navigator.share({ title: 'Gönguleið', text, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(url); showMsg('Hlekkur á leiðina er kominn á klippiborðið.'); }
+  catch { const ta = $('backup'); setTab('log'); ta.hidden = false; ta.value = url; ta.select(); showMsg('Afritaðu hlekkinn.'); }
+};
+
+function toGpx(coords, name, times) {
+  const pts = coords.map((p, i) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${times?.[i] ? `<time>${times[i]}</time>` : ''}</trkpt>`).join('');
+  const esc = (s) => s.replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' }[c]));
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Hverfishringur" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${pts}</trkseg></trk></gpx>`;
+}
+function downloadText(text, filename, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+$('btn-gpx').onclick = () => {
+  if (!state.route) return;
+  const name = `Hverfishringur ${fmtKm(state.route.dist)} km`;
+  downloadText(toGpx(state.route.coords, name), `hverfishringur-${new Date().toISOString().slice(0, 10)}.gpx`, 'application/gpx+xml');
+};
+
+/* =========================================================
+ * Hafna leið og uppáhaldsleiðir
+ * ========================================================= */
+$('btn-reject').onclick = () => {
+  const r = state.route; if (!r || state.track) return;
+  if (r.favId) return showMsg('Þetta er uppáhaldsleið. Taktu hana úr uppáhaldi fyrst ef þú vilt hafna henni.', true);
+  state.rejected.unshift(GEO.encode(GEO.simplify(r.coords, 10)));
+  state.rejected = state.rejected.slice(0, 40); saveRejected(); renderLog();
+  $('shared-banner').hidden = true;
+  if (!state.start || (state.mode === 'loop' && !targetMeters())) { resetRoute(); return showMsg('Leið hafnað. Appið stingur ekki upp á henni aftur.'); }
+  showMsg('Leið hafnað. Finn aðra…'); generate();
+};
+$('btn-forget-rejected').onclick = () => { state.rejected = []; saveRejected(); renderLog(); showMsg('Höfnuðum leiðum gleymt.'); };
+
+function favName(dist, mode) {
+  const place = /^(Staðsetningin mín|Valinn staður á korti|Sameiginleg leið|Uppáhaldsleið|)$/.test($('start-input').value.trim()) ? '' : ` frá ${$('start-input').value.trim()}`;
+  return `${fmtKm(dist)} km ${mode === 'dest' ? 'leið' : 'hringur'}${place}`;
+}
+function addFav(coords, dist, mode, name) {
+  const fav = { id: 'f' + Date.now().toString(36), name: name || favName(dist, mode), enc: GEO.encode(GEO.simplify(coords, 3)), dist, mode, created: new Date().toISOString() };
+  state.favs.unshift(fav); saveFavs(); renderFavs();
+  return fav;
+}
+function updateFavButton() {
+  const on = !!(state.route?.favId && state.favs.some((f) => f.id === state.route.favId));
+  $('btn-fav').textContent = on ? '★ Í uppáhaldi' : '☆ Uppáhald';
+  $('btn-fav').classList.toggle('on', on);
+}
+$('btn-fav').onclick = () => {
+  const r = state.route; if (!r) return;
+  if (r.favId && state.favs.some((f) => f.id === r.favId)) {
+    state.favs = state.favs.filter((f) => f.id !== r.favId); r.favId = null; saveFavs(); renderFavs(); updateFavButton();
+    return showMsg('Tekin úr uppáhaldi.');
+  }
+  r.favId = addFav(r.coords, r.dist, state.mode).id; updateFavButton();
+  showMsg('Komin í uppáhald. Hún birtist efst á flipanum Ný leið.');
+};
+function renderFavs() {
+  const list = $('fav-list'); list.textContent = '';
+  $('fav-wrap').hidden = !state.favs.length;
+  for (const f of state.favs) {
+    const times = state.walks.filter((w) => w.favId === f.id).length;
+    const row = document.createElement('div'); row.className = 'fav';
+    row.innerHTML = '<div class="info"><div class="t"></div><div class="m"></div></div><button class="btn sm" data-a="go">Ganga aftur</button><button class="icon-btn" data-a="ren" title="Endurnefna">✎</button><button class="icon-btn" data-a="del" title="Taka úr uppáhaldi">✕</button>';
+    row.querySelector('.t').textContent = f.name;
+    row.querySelector('.m').textContent = `${fmtKm(f.dist)} km · ${times ? `gengin ${times} ${times === 1 ? 'sinni' : 'sinnum'}` : 'ekki gengin enn'}`;
+    row.querySelector('[data-a=go]').onclick = () => {
+      showSavedRoute(GEO.decode(f.enc), `⭐ ${f.name}. Ýttu á „Byrja að ganga" til að fá leiðsögn.`, f.id);
+      document.querySelector('.sheet').scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    row.querySelector('[data-a=ren]').onclick = () => {
+      const info = row.querySelector('.info'), inp = document.createElement('input');
+      inp.value = f.name; inp.setAttribute('aria-label', 'Nafn leiðar'); info.replaceChildren(inp); inp.focus(); inp.select();
+      const done = () => { const v = inp.value.trim(); if (v) { f.name = v; saveFavs(); } renderFavs(); };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); if (e.key === 'Escape') { inp.value = ''; inp.blur(); } });
+      inp.addEventListener('blur', done);
+    };
+    const del = row.querySelector('[data-a=del]');
+    del.onclick = () => {
+      if (!del.classList.contains('danger')) { del.classList.add('danger'); del.textContent = 'Fjarlægja?'; setTimeout(() => { del.classList.remove('danger'); del.textContent = '✕'; }, 3000); return; }
+      state.favs = state.favs.filter((x) => x.id !== f.id); saveFavs(); renderFavs(); updateFavButton(); renderLog();
+    };
+    list.appendChild(row);
+  }
+}
+
+/** Sýnir vistaða leið (uppáhald eða deilda) sem núverandi leið. */
+function showSavedRoute(coords, banner, favId = null) {
+  const label = favId ? 'Uppáhaldsleið' : 'Sameiginleg leið';
+  if (state.track) return;
+  const loop = GEO.dist(coords[0], coords[coords.length - 1]) < 150;
+  document.querySelector(`#seg-mode [data-mode=${loop ? 'loop' : 'dest'}]`).click();
+  setStart(coords[0], label);
+  if (!loop) setDest(coords[coords.length - 1], label);
+  const r = analyze({ coords, dist: GEO.length(coords), steps: [], err: 0, favId }, visited());
+  state.route = r; drawRoute(r);
+  const b = $('shared-banner'); b.textContent = banner; b.hidden = false;
+  showMsg('');
+}
+
+/* =========================================================
+ * Raddleiðsögn
+ * ========================================================= */
+const MOD = {
+  left: 'Beygðu til vinstri', right: 'Beygðu til hægri', 'slight left': 'Haltu til vinstri', 'slight right': 'Haltu til hægri',
+  'sharp left': 'Taktu krappa beygju til vinstri', 'sharp right': 'Taktu krappa beygju til hægri', straight: 'Haltu beint áfram', uturn: 'Snúðu við',
+};
+function navSteps(steps) {
+  return (steps || []).filter((s, i, a) => {
+    if (s.type === 'depart') return i === 0;
+    if (s.type === 'arrive') return i === a.length - 1;
+    if (['continue', 'new name', 'notification'].includes(s.type) && (!s.modifier || s.modifier === 'straight')) return false;
+    if (s.type === 'turn' && s.modifier === 'straight') return false;
+    return true;
+  });
+}
+function instruction(s) {
+  let t;
+  if (s.type === 'arrive') return state.mode === 'loop' ? 'Þú ert aftur á upphafsstað' : 'Þú ert á leiðarenda';
+  if (s.type === 'depart') t = 'Leggðu af stað';
+  else if (s.type === 'roundabout' || s.type === 'rotary') t = s.exit ? `Í hringtorginu, taktu ${s.exit}. afrein` : 'Farðu í gegnum hringtorgið';
+  else t = MOD[s.modifier] || 'Haltu áfram';
+  return s.name ? `${t}, ${s.name}` : t;
+}
+let isVoice = null;
+function speak(text) {
+  if (!$('chk-voice').checked || !('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'is-IS';
+    isVoice ??= speechSynthesis.getVoices().find((v) => v.lang?.toLowerCase().startsWith('is')) || null;
+    if (isVoice) u.voice = isVoice;
+    speechSynthesis.speak(u);
+  } catch {}
+  try { navigator.vibrate?.(150); } catch {}
+}
+if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { isVoice = null; };
+
+function startNav(r) {
+  const steps = navSteps(r.steps);
+  state.nav = { steps, idx: steps[0]?.type === 'depart' ? 1 : 0, pre: new Set(), off: 0, offWarned: false, cells: GEO.cellsOf(r.coords, 1) };
+  if (steps.length) speak(instruction(steps[0]) + (steps[1] ? `. Síðan: ${instruction(steps[1])}` : ''));
+  showNext();
+}
+function onNavPosition(p) {
+  const n = state.nav; if (!n) return;
+  // Utan leiðar?
+  if (!n.cells.has(GEO.cellKey(p))) { if (++n.off >= 3 && !n.offWarned) { n.offWarned = true; speak('Þú ert ekki lengur á leiðinni.'); } }
+  else { n.off = 0; n.offWarned = false; }
+  // Ef notandinn er kominn að einhverri af næstu beygjum, hoppa þangað
+  for (let j = n.idx; j < Math.min(n.steps.length, n.idx + 3); j++) {
+    if (GEO.dist(p, n.steps[j].loc) <= 25) { speak(instruction(n.steps[j])); n.idx = j + 1; break; }
+  }
+  const s = n.steps[n.idx];
+  if (s && !n.pre.has(n.idx)) {
+    const d = GEO.dist(p, s.loc);
+    if (d <= 130 && d >= 50) { n.pre.add(n.idx); speak(`Eftir ${Math.round(d / 10) * 10} metra: ${instruction(s)}`); }
+  }
+  showNext(p);
+}
+function showNext(p) {
+  const n = state.nav, el = $('nav-next');
+  if (!n || !n.steps.length) { el.hidden = true; return; }
+  const s = n.steps[n.idx];
+  if (!s) { el.textContent = '🏁 Leiðarenda náð'; el.hidden = false; return; }
+  el.textContent = '';
+  const small = document.createElement('small'); small.textContent = p ? `Eftir ${Math.round(GEO.dist(p, s.loc) / 10) * 10} m` : 'Næst';
+  el.append(small, document.createTextNode(instruction(s)));
+  el.hidden = false;
+}
+
+/* =========================================================
+ * Skráning á göngu (GPS)
+ * ========================================================= */
+let wakeLock = null;
+$('btn-start').onclick = async () => {
+  if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
+  const r = state.route; if (!r) return;
+  // Raddleiðsögn þarf að byrja beint úr smellinum (iOS krefst þess)
+  if (r.steps?.length) startNav(r); else { state.nav = null; speak('Góða ferð'); }
+  state.track = { coords: [], startedAt: Date.now(), watch: null, timer: null, line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
+  state.track.watch = navigator.geolocation.watchPosition((pos) => {
+    if (!state.track || pos.coords.accuracy > 40) return; // hunsa ónákvæmar mælingar
+    const p = [pos.coords.latitude, pos.coords.longitude], c = state.track.coords;
+    layers.me.clearLayers(); L.marker(p, { icon: dot(css('--walked'), 14) }).addTo(layers.me);
+    onNavPosition(p);
+    if (c.length && GEO.dist(c[c.length - 1], p) < 5) return;
+    c.push(p); state.track.line.addLatLng(p);
+  }, () => showMsg('Missti samband við GPS.', true), { enableHighAccuracy: true });
+  state.track.timer = setInterval(updateTrack, 1000);
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+  $('result').hidden = true; $('tracking').hidden = false;
+  showMsg('Góða ferð! Haltu appinu opnu meðan þú gengur.');
+  // Deildar leiðir hafa engar beygjuleiðbeiningar; sækja þær eftir á
+  if (!r.steps?.length) {
+    try { const rr = await osrmRoute([r.coords[0], ...viaPoints(r.coords, 12), r.coords[r.coords.length - 1]]); r.steps = rr.steps; if (state.track) startNav(r); } catch {}
+  }
+};
+function updateTrack() {
+  const t = state.track; if (!t) return;
+  const sec = Math.floor((Date.now() - t.startedAt) / 1000), d = GEO.length(t.coords);
+  $('t-km').textContent = (d / 1000).toFixed(2).replace('.', ',');
+  $('t-time').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  $('t-pace').textContent = sec > 30 ? fmt1(d / 1000 / (sec / 3600)) : '–';
+}
+function stopTrack() {
+  const t = state.track; if (!t) return null;
+  navigator.geolocation.clearWatch(t.watch); clearInterval(t.timer);
+  try { wakeLock?.release(); } catch {} wakeLock = null;
+  try { speechSynthesis.cancel(); } catch {}
+  layers.track.clearLayers(); layers.me.clearLayers();
+  state.track = null; state.nav = null; $('tracking').hidden = true; $('nav-next').hidden = true;
+  return t;
+}
+$('btn-cancel').onclick = () => { stopTrack(); $('result').hidden = !state.route; showMsg(''); };
+$('btn-finish').onclick = () => {
+  const t = stopTrack();
+  if (!t || t.coords.length < 2) { $('result').hidden = !state.route; return showMsg('Of fáir GPS punktar til að vista. Þú getur notað „Ég gekk þessa leið" í staðinn.', true); }
+  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), favId: state.route?.favId });
+};
+$('btn-markdone').onclick = () => {
+  if (!state.route) return;
+  const sec = Math.round(state.route.dist / 1000 / parseFloat($('in-pace').value) * 3600);
+  addWalk({ coords: state.route.coords, dist: state.route.dist, seconds: sec, tracked: false, date: new Date(Date.now() - sec * 1000).toISOString(), favId: state.route.favId });
+};
+
+/* =========================================================
+ * Ferðir
+ * ========================================================= */
+function makeWalk(w) {
+  const coords = GEO.simplify(w.coords, 3).map((p) => [+p[0].toFixed(5), +p[1].toFixed(5)]);
+  let fresh = 0; const pts = GEO.resample(coords, 20), v = visited();
+  for (const p of pts) if (!v.has(GEO.cellKey(p))) fresh++;
+  return { id: w.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mode: w.mode || state.mode, source: w.source || 'app', name: w.name || '', ...w, coords, novelty: fresh / Math.max(1, pts.length) };
+}
+function addWalk(w) {
+  const before = badgeState();
+  const walk = makeWalk(w);
+  state.walks.unshift(walk);
+  state.walks.sort((a, b) => b.date.localeCompare(a.date));
+  forgetShown(); resetRoute(); walksChanged();
+  const after = badgeState();
+  const gained = BADGES.filter((b) => b.test(after) && !b.test(before));
+  showMsg(`Vistað: ${fmtKm(walk.dist)} km, þar af ${Math.round(walk.novelty * 100)}% nýjar slóðir.` + (gained.length ? ` Nýr áfangi: ${gained.map((b) => b.icon + ' ' + b.name).join(', ')}!` : ''));
+  if (gained.length) speak(`Til hamingju! Nýr áfangi: ${gained[0].name}`);
+}
+
+/* =========================================================
+ * Tölfræði og áfangar
+ * ========================================================= */
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+function mondayOf(d) { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; }
+function streaks() {
+  const days = new Set(state.walks.map((w) => dayKey(new Date(w.date))));
+  let current = 0; const d = new Date();
+  if (!days.has(dayKey(d))) d.setDate(d.getDate() - 1);
+  while (days.has(dayKey(d))) { current++; d.setDate(d.getDate() - 1); }
+  const sorted = [...new Set(state.walks.map((w) => { const x = new Date(w.date); x.setHours(0, 0, 0, 0); return x.getTime(); }))].sort((a, b) => a - b);
+  let best = 0, run = 0, prev = null;
+  for (const t of sorted) { run = prev != null && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = t; }
+  return { current, best };
+}
+let lastCoverage = null;
+function badgeState() {
+  const km = state.walks.reduce((s, w) => s + w.dist, 0) / 1000;
+  const hours = state.walks.map((w) => new Date(w.date).getHours());
+  const cov = AREA.streets.size ? AREA.coverage(visited()) : lastCoverage;
+  return {
+    count: state.walks.length, km, best: streaks().best,
+    longest: Math.max(0, ...state.walks.map((w) => w.dist / 1000)),
+    early: hours.some((h) => h < 7), late: hours.some((h) => h >= 22),
+    explorer: state.walks.some((w) => w.novelty >= 0.8 && w.dist >= 2000),
+    streets: cov?.namedDone || 0, pct: cov?.pct || 0,
+  };
+}
+const BADGES = [
+  { icon: '👟', name: 'Fyrsta ferðin', test: (s) => s.count >= 1 },
+  { icon: '🔟', name: '10 km samtals', test: (s) => s.km >= 10 },
+  { icon: '🏅', name: '50 km samtals', test: (s) => s.km >= 50 },
+  { icon: '🏆', name: '100 km samtals', test: (s) => s.km >= 100 },
+  { icon: '🏃', name: '10 km í einni ferð', test: (s) => s.longest >= 10 },
+  { icon: '🔥', name: '3 dagar í röð', test: (s) => s.best >= 3 },
+  { icon: '⚡', name: '7 dagar í röð', test: (s) => s.best >= 7 },
+  { icon: '🔍', name: 'Landkönnuður: 80% nýtt', test: (s) => s.explorer },
+  { icon: '🗺️', name: '25 götur gengnar', test: (s) => s.streets >= 25 },
+  { icon: '🧭', name: '100 götur gengnar', test: (s) => s.streets >= 100 },
+  { icon: '🧩', name: '25% af svæðinu', test: (s) => s.pct >= 0.25 },
+  { icon: '🌟', name: '50% af svæðinu', test: (s) => s.pct >= 0.5 },
+  { icon: '👑', name: '75% af svæðinu', test: (s) => s.pct >= 0.75 },
+  { icon: '🌅', name: 'Morgunhani: fyrir kl. 7', test: (s) => s.early },
+  { icon: '🌙', name: 'Kvöldganga: eftir kl. 22', test: (s) => s.late },
+];
+
+function renderChart() {
+  const svg = $('chart'), weeks = 8, now = mondayOf(new Date()), data = [];
+  for (let i = weeks - 1; i >= 0; i--) { const m = new Date(now); m.setDate(m.getDate() - 7 * i); data.push({ m, km: 0 }); }
+  for (const w of state.walks) {
+    const m = mondayOf(new Date(w.date)).getTime(), b = data.find((x) => x.m.getTime() === m);
+    if (b) b.km += w.dist / 1000;
+  }
+  const max = Math.max(5, ...data.map((d) => d.km)), W = 320, H = 110, top = 16, base = 90, bw = W / weeks;
+  svg.innerHTML = data.map((d, i) => {
+    const h = (d.km / max) * (base - top), x = i * bw + 6;
+    return `<rect class="bar${i === weeks - 1 ? ' now' : ''}" x="${x}" y="${base - h}" width="${bw - 12}" height="${Math.max(h, d.km ? 2 : 0)}" rx="3"></rect>` +
+      (d.km ? `<text x="${x + (bw - 12) / 2}" y="${base - h - 4}" text-anchor="middle">${fmt1(d.km)}</text>` : '') +
+      `<text x="${x + (bw - 12) / 2}" y="${H - 4}" text-anchor="middle">${d.m.getDate()}.${d.m.getMonth() + 1}</text>`;
+  }).join('') + `<line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="currentColor" stroke-opacity=".2"></line>`;
+}
+
+function periodStart(p) {
+  const now = new Date();
+  if (p === 'week') return mondayOf(now);
+  if (p === 'month') return new Date(now.getFullYear(), now.getMonth(), 1);
+  if (p === 'year') return new Date(now.getFullYear(), 0, 1);
+  return new Date(0);
+}
+const fmtInt = (n) => Math.round(n).toLocaleString('is-IS');
+function renderDash() {
+  const from = periodStart(state.period), ws = state.walks.filter((w) => new Date(w.date) >= from);
+  const dist = ws.reduce((s, w) => s + w.dist, 0), mins = ws.reduce((s, w) => s + (w.seconds || 0), 0) / 60;
+  $('d-count').textContent = fmtInt(ws.length);
+  $('d-km').textContent = dist >= 100000 ? fmtInt(dist / 1000) : fmtKm(dist);
+  $('d-min').textContent = fmtInt(mins);
+  $('d-hours').textContent = mins >= 60 ? `≈ ${fmt1(mins / 60)} klst` : '';
+  $('d-avg').textContent = ws.length ? fmtKm(dist / ws.length) : '–';
+  $('d-long').textContent = ws.length ? fmtKm(Math.max(...ws.map((w) => w.dist))) : '–';
+  $('d-new').textContent = fmtKm(ws.reduce((s, w) => s + w.dist * (w.novelty || 0), 0));
+  $('d-streak').textContent = streaks().current;
+  renderChart();
+  const bs = badgeState(), box = $('badges'); box.textContent = '';
+  for (const b of BADGES) {
+    const el = document.createElement('div'); const ok = b.test(bs);
+    el.className = 'badge' + (ok ? '' : ' locked'); el.title = ok ? 'Náð' : 'Ekki náð enn';
+    el.innerHTML = `<span class="e">${b.icon}</span>`; el.append(b.name); box.appendChild(el);
+  }
+}
+for (const b of document.querySelectorAll('#seg-period button')) {
+  b.onclick = () => {
+    state.period = b.dataset.p;
+    for (const o of document.querySelectorAll('#seg-period button')) o.setAttribute('aria-pressed', String(o === b));
+    renderDash();
+  };
+}
+
+function renderLog() {
+  const n = state.rejected.length, fr = $('btn-forget-rejected');
+  fr.hidden = !n; fr.textContent = `Gleyma ${n} ${n === 1 ? 'hafnaðri leið' : 'höfnuðum leiðum'}`;
+  const list = $('walk-list'); list.textContent = '';
+  if (!state.walks.length) { list.innerHTML = '<p class="small">Engar ferðir ennþá. Búðu til leið og ýttu á „Byrja að ganga" eða „Ég gekk þessa leið", eða lestu inn GPX skrár hér fyrir neðan.</p>'; return; }
+  for (const w of state.walks) {
+    const d = new Date(w.date), row = document.createElement('div'); row.className = 'walk';
+    row.innerHTML = '<div class="info"><div class="t"></div><div class="m"></div></div><div class="act"><span class="pill"></span><button class="icon-btn" data-a="fav" title="Setja í uppáhald">☆</button><button class="icon-btn" data-a="gpx" title="Sækja sem GPX">GPX</button><button class="icon-btn" data-a="del" title="Eyða ferð">✕</button></div>';
+    const kind = w.source === 'gpx' ? (w.name || 'Innflutt ferð') : w.mode === 'dest' ? 'Á áfangastað' : 'Hringur';
+    row.querySelector('.t').textContent = d.toLocaleDateString('is-IS', { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + kind;
+    row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
+    row.querySelector('.pill').textContent = Math.round((w.novelty ?? 0) * 100) + '% nýtt';
+    row.querySelector('.info').onclick = () => {
+      layers.route.clearLayers(); L.polyline(w.coords, { color: css('--route'), weight: 6 }).addTo(layers.route);
+      map.fitBounds(L.polyline(w.coords).getBounds(), { padding: [30, 30] });
+    };
+    const favBtn = row.querySelector('[data-a=fav]');
+    if (w.favId && state.favs.some((f) => f.id === w.favId)) { favBtn.textContent = '★'; favBtn.title = 'Í uppáhaldi'; }
+    favBtn.onclick = () => {
+      if (w.favId && state.favs.some((f) => f.id === w.favId)) return showMsg('Þessi leið er þegar í uppáhaldi.');
+      const fav = addFav(w.coords, w.dist, w.mode, w.name);
+      w.favId = fav.id; saveWalks(); renderLog(); showMsg(`„${fav.name}" er komin í uppáhaldsleiðir á flipanum Ný leið.`);
+    };
+    row.querySelector('[data-a=gpx]').onclick = () => downloadText(toGpx(w.coords, `Hverfishringur ${d.toLocaleDateString('is-IS')}`), `ferd-${w.date.slice(0, 10)}.gpx`, 'application/gpx+xml');
+    const del = row.querySelector('[data-a=del]');
+    del.onclick = () => {
+      if (!del.classList.contains('danger')) { del.classList.add('danger'); del.textContent = 'Eyða?'; setTimeout(() => { del.classList.remove('danger'); del.textContent = '✕'; }, 3000); return; }
+      state.walks = state.walks.filter((x) => x.id !== w.id); layers.route.clearLayers(); walksChanged();
+    };
+    list.appendChild(row);
+  }
+}
+
+/* =========================================================
+ * Hverfið
+ * ========================================================= */
+async function renderArea(load = true) {
+  if (!AREA.streets.size && load) {
+    const c = state.start || [map.getCenter().lat, map.getCenter().lng];
+    showMsg('Sæki götur á svæðinu…', false, 'area-msg');
+    try { await ensureArea(c, 1500); showMsg('', false, 'area-msg'); }
+    catch (e) { showMsg(e.message, true, 'area-msg'); return; }
+  }
+  if (!AREA.streets.size) return;
+  const cov = AREA.coverage(visited()); lastCoverage = cov;
+  $('a-pct').textContent = Math.round(cov.pct * 100) + '%';
+  $('a-names').textContent = `${cov.namedDone}/${cov.namedTotal}`;
+  $('a-km').textContent = `${fmtKm(cov.done)}/${fmtKm(cov.total)}`;
+  drawTodo();
+
+  const c = state.start || [map.getCenter().lat, map.getCenter().lng], near = new Map();
+  for (const s of cov.unexplored) {
+    if (!s.name) continue;
+    let d = Infinity; for (const p of GEO.resample(s.coords, 50)) d = Math.min(d, GEO.dist(c, p));
+    if (!near.has(s.name) || near.get(s.name) > d) near.set(s.name, d);
+  }
+  const list = $('near-list'); list.textContent = '';
+  const top = [...near.entries()].sort((a, b) => a[1] - b[1]).slice(0, 8);
+  if (!top.length) list.innerHTML = '<p class="small">Þú hefur gengið allar nafngreindar götur á svæðinu. Sæktu stærra svæði.</p>';
+  for (const [name, d] of top) {
+    const row = document.createElement('div'), a = document.createElement('b'), b = document.createElement('span');
+    a.textContent = name; a.style.fontWeight = '500'; b.textContent = d < 1000 ? `${Math.round(d / 10) * 10} m` : `${fmtKm(d)} km`;
+    row.append(a, b); list.appendChild(row);
+  }
+}
+$('btn-load-area').onclick = async () => {
+  const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()];
+  if (box[2] - box[0] > 0.08) return showMsg('Svæðið er of stórt. Þysjaðu nær og reyndu aftur.', true, 'area-msg');
+  $('btn-load-area').disabled = true; showMsg('Sæki götur…', false, 'area-msg');
+  try { await AREA.load(box); showMsg('', false, 'area-msg'); renderArea(false); }
+  catch (e) { showMsg(e.message, true, 'area-msg'); }
+  finally { $('btn-load-area').disabled = false; }
+};
+$('btn-explore').onclick = () => {
+  $('chk-explore').checked = true; $('chk-new').checked = true; setTab('plan');
+  if (!state.start) return showMsg('Veldu upphafsstað fyrst, t.d. með 📍 Hér.', true);
+  if (state.mode === 'loop' && !targetMeters()) { $('in-km').focus(); return showMsg('Segðu hvað þú vilt fara langt eða hversu lengi.', true); }
+  generate();
+};
+$('chk-todo').onchange = drawTodo;
+
+/* =========================================================
+ * GPX innflutningur og öryggisafrit
+ * ========================================================= */
+$('in-gpx').onchange = async (e) => {
+  const files = [...e.target.files]; e.target.value = '';
+  let added = 0, skipped = 0;
+  for (const f of files) {
+    try {
+      const doc = new DOMParser().parseFromString(await f.text(), 'application/xml');
+      const pts = [...doc.getElementsByTagName('trkpt'), ...doc.getElementsByTagName('rtept')];
+      const coords = pts.map((p) => [parseFloat(p.getAttribute('lat')), parseFloat(p.getAttribute('lon'))]).filter((p) => isFinite(p[0]) && isFinite(p[1]));
+      if (coords.length < 2) { skipped++; continue; }
+      const times = pts.map((p) => p.getElementsByTagName('time')[0]?.textContent).filter(Boolean);
+      const dist = GEO.length(coords);
+      const date = times[0] ? new Date(times[0]).toISOString() : new Date(f.lastModified || Date.now()).toISOString();
+      const seconds = times.length > 1 ? Math.round((new Date(times[times.length - 1]) - new Date(times[0])) / 1000) : Math.round(dist / 1000 / 5 * 3600);
+      if (state.walks.some((w) => w.date === date && Math.abs(w.dist - dist) < 50)) { skipped++; continue; }
+      const name = doc.getElementsByTagName('name')[0]?.textContent?.trim() || f.name.replace(/\.gpx$/i, '');
+      const walk = makeWalk({ coords, dist, seconds, date, tracked: !!times.length, source: 'gpx', name, mode: GEO.dist(coords[0], coords[coords.length - 1]) < 200 ? 'loop' : 'dest' });
+      state.walks.push(walk); visitedCache = null; added++;
+    } catch { skipped++; }
+  }
+  state.walks.sort((a, b) => b.date.localeCompare(a.date));
+  walksChanged();
+  showMsg(`Las inn ${added} ${added === 1 ? 'ferð' : 'ferðir'}.${skipped ? ` ${skipped} sleppt (tvítekið eða engin leið í skránni).` : ''}`, !added);
+  setTab('log');
+};
+$('chk-all').onchange = drawHistory;
+$('btn-export').onclick = async () => {
+  const txt = JSON.stringify(state.walks), ta = $('backup'); ta.hidden = false; ta.value = txt; ta.select();
+  try { await navigator.clipboard.writeText(txt); showMsg('Afrit komið á klippiborðið. Geymdu það t.d. í tölvupósti eða glósu.'); } catch { showMsg('Afritaðu textann í reitnum.'); }
+};
+$('btn-import').onclick = () => {
+  const ta = $('backup');
+  if (ta.hidden || !ta.value.trim()) { ta.hidden = false; ta.value = ''; ta.placeholder = 'Límdu afritið hér og ýttu aftur á „Lesa inn afrit"'; ta.focus(); return; }
+  try {
+    const data = JSON.parse(ta.value); if (!Array.isArray(data)) throw 0;
+    const ids = new Set(state.walks.map((w) => w.id));
+    state.walks = [...state.walks, ...data.filter((w) => w && Array.isArray(w.coords) && w.date && !ids.has(w.id))].sort((a, b) => b.date.localeCompare(a.date));
+    walksChanged(); ta.hidden = true; showMsg('Afrit lesið inn.');
+  } catch { showMsg('Þetta er ekki gilt afrit.', true); }
+};
+
+/* =========================================================
+ * Inntak, flipar og ræsing
+ * ========================================================= */
+map.on('click', (e) => {
+  if (state.track) return;
+  const p = [e.latlng.lat, e.latlng.lng];
+  if (state.mode === 'dest' && state.start && !state.dest) setDest(p, 'Valinn staður á korti');
+  else setStart(p, 'Valinn staður á korti');
+});
+$('btn-gps').onclick = () => {
+  if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
+  showMsg('Sæki staðsetningu…');
+  navigator.geolocation.getCurrentPosition((pos) => {
+    const p = [pos.coords.latitude, pos.coords.longitude];
+    setStart(p, 'Staðsetningin mín'); map.setView(p, 15); showMsg('');
+  }, () => showMsg('Fékk ekki staðsetningu. Leyfðu staðsetningu í vafranum eða veldu stað á kortinu.', true), { enableHighAccuracy: true, timeout: 15000 });
+};
+const AUTO = /^(Staðsetningin mín|Valinn staður á korti|Sameiginleg leið|Uppáhaldsleið)$/;
+async function geocodeField(id, which) {
+  const v = $(id).value.trim();
+  if (!v || AUTO.test(v)) return;
+  const p = await geocode(v);
+  map.setView(p, 15);
+  which === 'start' ? setStart(p) : setDest(p);
+  $(id).dataset.done = v;
+}
+for (const [id, which] of [['start-input', 'start'], ['dest-input', 'dest']]) {
+  $(id).addEventListener('change', () => geocodeField(id, which).then(() => showMsg('')).catch((e) => showMsg(e.message, true)));
+}
+for (const b of document.querySelectorAll('#seg-mode button')) {
+  b.onclick = () => {
+    state.mode = b.dataset.mode;
+    for (const o of document.querySelectorAll('#seg-mode button')) o.setAttribute('aria-pressed', String(o === b));
+    $('dest-wrap').hidden = state.mode !== 'dest';
+    forgetShown(); resetRoute(); drawPins();
+  };
+}
+for (const id of ['in-km', 'in-min', 'in-pace', 'in-pref']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+$('btn-gen').onclick = async () => {
+  try {
+    if ($('start-input').dataset.done !== $('start-input').value.trim()) await geocodeField('start-input', 'start');
+    if (state.mode === 'dest' && $('dest-input').dataset.done !== $('dest-input').value.trim()) await geocodeField('dest-input', 'dest');
+  } catch (e) { return showMsg(e.message, true); }
+  generate();
+};
+$('btn-again').onclick = generate;
+
+function setTab(t) {
+  state.tab = t;
+  for (const k of TABS) { $('tab-' + k).setAttribute('aria-selected', String(k === t)); $('view-' + k).hidden = k !== t; }
+  if (t === 'log') renderLog();
+  if (t === 'dash') renderDash();
+  if (t === 'area') renderArea(); else drawTodo();
+}
+const TABS = ['plan', 'dash', 'area', 'log'];
+for (const k of TABS) $('tab-' + k).onclick = () => setTab(k);
+
+/** Opnar leið sem var deilt með hlekk (#leid=...). */
+function openSharedRoute() {
+  const m = location.hash.match(/^#leid=(.+)$/); if (!m) return false;
+  try {
+    const coords = GEO.decode(decodeURIComponent(m[1]));
+    if (coords.length < 2) return false;
+    showSavedRoute(coords, `Þú opnaðir leið sem var deilt með þér: ${fmtKm(GEO.length(coords))} km. Ýttu á „Byrja að ganga" til að fá leiðsögn.`);
+    return true;
+  } catch { return false; }
+}
+
+updateHint(); drawHistory(); renderLog(); renderDash(); renderFavs();
+if (!openSharedRoute() && state.walks.length) map.fitBounds(L.polyline(state.walks.map((w) => w.coords)).getBounds(), { padding: [30, 30] });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

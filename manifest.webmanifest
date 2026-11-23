@@ -1,0 +1,11 @@
+{
+  "name": "Hverfishringur",
+  "short_name": "Hringur",
+  "description": "Búðu til nýja göngu- eða hlaupaleið og skoðaðu hverfið þitt betur.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f2",
+  "theme_color": "#1f5c4a",
+  "lang": "is",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
