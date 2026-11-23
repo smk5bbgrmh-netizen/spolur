@@ -198,16 +198,19 @@ const better = (a, b) => !b || (a.inBand && !b.inBand) || (a.inBand === b.inBand
 
 // Hve mikið lengra gatnakerfið gerir hringinn en beinn hringur. Appið lærir þetta fyrir hverfið
 // svo það hitti fyrr á rétta vegalengd (færri fyrirspurnir til leiðaþjónustunnar).
-let DETOUR = (() => { try { return parseFloat(localStorage.getItem('hverfishringur.detour')) || 1.25; } catch { return 1.25; } })();
-function learnDetour(ratio) {
-  DETOUR = Math.max(1, Math.min(2.2, DETOUR * 0.7 + ratio * 0.3));
-  try { localStorage.setItem('hverfishringur.detour', DETOUR.toFixed(3)); } catch {}
+// Hringir og leiðir á endastöð lærast sitt í hvoru lagi (bogaleiðir lengjast meira).
+const DETOUR_KEY = { loop: 'hverfishringur.detour', dest: 'hverfishringur.detour.dest' };
+const DETOUR = {};
+for (const [m, k] of Object.entries(DETOUR_KEY)) { try { DETOUR[m] = parseFloat(localStorage.getItem(k)) || (m === 'loop' ? 1.25 : 1.4); } catch { DETOUR[m] = m === 'loop' ? 1.25 : 1.4; } }
+function learnDetour(mode, ratio) {
+  DETOUR[mode] = Math.max(1, Math.min(2.5, DETOUR[mode] * 0.7 + ratio * 0.3));
+  try { localStorage.setItem(DETOUR_KEY[mode], DETOUR[mode].toFixed(3)); } catch {}
 }
 
 async function loopCandidate(start, spec, cov) {
   const target = spec.aim;
-  let radius = target / (2 * Math.PI * DETOUR);
-  const dir = pickDirection(start, radius * 2.4, cov);
+  let radius = target / (2 * Math.PI * DETOUR.loop);
+  let dir = pickDirection(start, radius * 2.4, cov);
   const n = target > 6000 ? 4 : 3;
   const jitter = Array.from({ length: n }, () => [rand(-18, 18), rand(0.85, 1.15)]);
   let best = null;
@@ -215,17 +218,43 @@ async function loopCandidate(start, spec, cov) {
     const center = GEO.dest(start, dir, radius), back = (dir + 180) % 360;
     const wps = jitter.map(([da, dr], i) => GEO.dest(center, back + (360 / (n + 1)) * (i + 1) + da, radius * dr));
     const r = scoreDist(await routeVia([start, ...wps, start]), spec);
-    if (r.spur < 0.1) learnDetour(r.dist / (2 * Math.PI * radius));
+    if (r.spur < 0.1) learnDetour('loop', r.dist / (2 * Math.PI * radius));
     if (better(r, best)) best = r;
-    if (r.inBand && r.spur < 0.02) break;
+    if (r.inBand && r.spur < 0.03) break;
+    if (r.spur >= 0.3) { dir = (dir + 120) % 360; continue; } // hringurinn féll saman (t.d. út á sjó): snúa annað
     radius *= Math.max(0.5, Math.min(1.8, target / r.dist));
   }
   return best;
 }
 
+/** Punktar á boga frá `S` til `E` sem er u.þ.b. `L` metrar á lengd og bungar út til hliðar `side` (+1 hægri, -1 vinstri).
+ *  Ef bogalengdin er miklu meiri en beina línan verður boginn nær heill hringur, svo leiðin fer hring en ekki fram og til baka. */
+function arcPoints(S, E, L, side, jit) {
+  // `jit`: fast hliðrun hvers punkts [gráður, hlutfall af radíus], sú sama í öllum ítrunum svo lengdin stillist jafnt og þétt
+  const n = jit.length, D = GEO.dist(S, E), base = GEO.bearing(S, E);
+  if (D < 50) { // byrjun og endir á sama stað: venjulegur hringur
+    const R = L / (2 * Math.PI), dir = jit.dir ?? (jit.dir = rand(0, 360)), C = GEO.dest(S, dir, R), a0 = (dir + 180) % 360;
+    return jit.map(([da, dr], i) => GEO.dest(C, a0 + side * 360 * (i + 1) / (n + 1) + da, R * dr));
+  }
+  // Leysa φ (miðjuhorn bogans) út frá L/D = φ / (2·sin(φ/2))
+  const ratio = Math.max(1.001, L / D);
+  let lo = 1e-6, hi = 2 * Math.PI - 1e-3;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (m / (2 * Math.sin(m / 2)) < ratio) lo = m; else hi = m; }
+  const phi = (lo + hi) / 2, R = D / (2 * Math.sin(phi / 2));
+  const M = GEO.dest(S, base, D / 2);
+  const C = GEO.dest(M, base - side * 90, R * Math.cos(phi / 2)); // miðja hringsins (hinum megin við bunguna ef φ<π)
+  const aS = GEO.bearing(C, S), aE = GEO.bearing(C, E);
+  // Snúningsátt sem fer bogann (lengd φ) frá S að E
+  const d = Math.abs(((aS + phi * 180 / Math.PI - aE) % 360 + 540) % 360 - 180) < Math.abs(((aS - phi * 180 / Math.PI - aE) % 360 + 540) % 360 - 180) ? 1 : -1;
+  return jit.map(([da, dr], i) => GEO.dest(C, aS + d * (phi * 180 / Math.PI) * (i + 1) / (n + 1) + da, R * dr));
+}
+
+const directCache = new Map();
 async function destCandidate(start, dest, spec, cov) {
   const target = spec.aim;
-  const direct = await routeVia([start, dest]);
+  const key = ll(start) + ll(dest);
+  if (!directCache.has(key)) directCache.set(key, routeVia([start, dest]).catch((e) => { directCache.delete(key); throw e; }));
+  const direct = { ...(await directCache.get(key)) };
   if (!spec.target || direct.dist >= spec.lo) {
     if (spec.target) scoreDist(direct, spec); else Object.assign(direct, { err: 0, inBand: true });
     direct.tooShort = !!spec.target && direct.dist > spec.hi;
@@ -233,24 +262,40 @@ async function destCandidate(start, dest, spec, cov) {
   }
   const mid = [(start[0] + dest[0]) / 2, (start[1] + dest[1]) / 2], base = GEO.bearing(start, dest);
   // Velja hlið þar sem fleiri götur eru ókannaðar
-  let side = Math.random() < 0.5 ? 90 : -90;
+  let side = Math.random() < 0.5 ? 1 : -1;
   if ($('chk-explore').checked && cov) {
     let l = 1, r = 1;
     for (const s of cov.unexplored) {
       const p = s.coords[0]; if (GEO.dist(mid, p) > target / 2) continue;
       const rel = (GEO.bearing(mid, p) - base + 360) % 360; if (rel < 180) r += s.len; else l += s.len;
     }
-    side = Math.random() < r / (l + r) ? 90 : -90;
+    side = Math.random() < r / (l + r) ? 1 : -1;
   }
-  const along = rand(-0.25, 0.25) * GEO.dist(start, dest), half = GEO.dist(start, dest) / 2;
-  let h = Math.sqrt(Math.max(0, (target / 2.5) ** 2 - half ** 2)) || target / 5;
-  let best = null;
+  // Fjöldi millipunkta eftir lengd: fleiri punktar halda leiðinni á boganum svo hún fari ekki sömu leið til baka
+  let L = Math.max(GEO.dist(start, dest) * 1.05, target / DETOUR.dest);
+  const n = Math.max(2, Math.min(5, Math.round(L / 2000)));
+  let jit = Array.from({ length: n }, () => [rand(-10, 10), rand(0.92, 1.08)]);
+  let best = null, prev = null;
   for (let it = 0; it < 4; it++) {
-    const via = GEO.dest(GEO.dest(mid, base, along), base + side, h);
-    const r = scoreDist(await routeVia([start, via, dest]), spec);
+    const wps = arcPoints(start, dest, L, side, jit);
+    const r = scoreDist(await routeVia([start, ...wps, dest]), spec);
+    if (r.spur < 0.1) learnDetour('dest', r.dist / L);
     if (better(r, best)) best = r;
-    if (r.inBand && r.spur < 0.02) break;
-    h *= Math.max(0.4, Math.min(2, (target - direct.dist * 0.6) / Math.max(1, r.dist - direct.dist * 0.6)));
+    if (r.inBand && r.spur < 0.03) break;
+    // Fer leiðin að mestu fram og til baka (t.d. punktar úti á sjó)? Þá er þessi hlið vonlaus: prófa hina.
+    if (r.spur >= 0.3) { side = -side; prev = null; continue; }
+    // Næsta ágiskun: lína gegnum síðustu tvær tilraunir (ef hún hallar rétt), annars hlutfall
+    let next = L * Math.max(0.5, Math.min(1.8, target / r.dist));
+    if (prev) {
+      const slope = (r.dist - prev.dist) / (L - prev.L);
+      if (slope > 0.3) next = L + (target - r.dist) / slope;
+      else { // lengdin haggast ekki (stórar götur eða ár ráða leiðinni): prófa aðra lögun
+        jit = Array.from({ length: n }, () => [rand(-25, 25), rand(0.8, 1.2)]);
+        prev = null; continue;
+      }
+    }
+    prev = { L, dist: r.dist };
+    L = Math.max(GEO.dist(start, dest) * 1.05, Math.min(L * 1.8, Math.max(L * 0.5, next)));
   }
   return best;
 }
@@ -373,7 +418,8 @@ async function generate() {
     if (best.tooShort) notes.unshift('Beina leiðin er lengri en markmiðið þitt.');
     else if (!best.inBand) notes.unshift(spec.under ? 'Fann ekki leið sem passar í tímann, þetta er næst því.' : 'Fann ekki leið innan 10% af vegalengdinni, þetta er næst því.');
     if (alts.length > 1) notes.unshift(`${alts.length} leiðir í boði – veldu hér fyrir neðan eða smelltu á línu á kortinu.`);
-    if (best.spur >= 0.03) notes.push('Á leiðinni er stuttur kafli sem er genginn fram og til baka.');
+    if (best.spur >= 0.15) notes.push('⚠ Stór hluti leiðarinnar er genginn fram og til baka. Prófaðu „Annar hringur".');
+    else if (best.spur >= 0.03) notes.push('Á leiðinni er stuttur kafli sem er genginn fram og til baka.');
     const haveData = AREA.streets.size > 0;
     if (state.weather?.dark && pref !== 'lit' && haveData) notes.push('Það er dimmt úti, svo appið tók upplýstar leiðir fram yfir aðrar.');
     if (stroller && !haveData) notes.push('Gat ekki athugað tröppur og möl af því að götugögn vantar.');
