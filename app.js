@@ -1407,13 +1407,32 @@ map.on('click', (e) => {
   if (state.mode === 'dest' && state.start && !state.dest) setDest(p, 'Valinn staður á korti');
   else setStart(p, 'Valinn staður á korti');
 });
+// „📍 Hér": sýnir framvindu á hnappnum sjálfum og skilaboð beint undir honum (ekki neðst á síðunni)
 $('btn-gps').onclick = () => {
-  if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
-  showMsg('Sæki staðsetningu…');
+  const btn = $('btn-gps'), say = (t, err) => showMsg(t, err, 'gps-msg');
+  if (!navigator.geolocation) return say('Þessi vafri styður ekki staðsetningu. Skrifaðu heimilisfang eða smelltu á kortið.', true);
+  if (!window.isSecureContext) return say('Staðsetning virkar bara á öruggri slóð (https). Opnaðu appið af réttri slóð.', true);
+  btn.disabled = true; btn.textContent = '⏳ Leita…'; say('Sæki staðsetningu… Ef síminn spyr, veldu „Leyfa".');
+  const done = () => { btn.disabled = false; btn.textContent = '📍 Hér'; };
   navigator.geolocation.getCurrentPosition((pos) => {
+    done();
     const p = [pos.coords.latitude, pos.coords.longitude];
-    setStart(p, 'Staðsetningin mín'); map.setView(p, 15); showMsg('');
-  }, () => showMsg('Fékk ekki staðsetningu. Leyfðu staðsetningu í vafranum eða veldu stað á kortinu.', true), { enableHighAccuracy: true, timeout: 15000 });
+    setStart(p, 'Staðsetningin mín'); $('start-input').dataset.done = 'Staðsetningin mín'; map.setView(p, 15);
+    say(`📍 Fann þig (nákvæmni um ${Math.round(pos.coords.accuracy)} m).`);
+    setTimeout(() => { if ($('gps-msg').textContent.startsWith('📍')) say(''); }, 4000);
+  }, (err) => {
+    done();
+    const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent), chromeIOS = /CriOS/.test(navigator.userAgent);
+    if (err.code === 1) {
+      say(iPhone
+        ? `Síminn leyfir ekki staðsetningu. Farðu í Stillingar → Persónuvernd og öryggi → Staðsetningarþjónusta → ${chromeIOS ? 'Chrome' : 'Safari-vefsíður'} og veldu „Við notkun". Endurhlaðaðu svo síðuna og ýttu aftur á „Hér".`
+        : 'Vafrinn leyfir ekki staðsetningu. Ýttu á lásinn eða ⓘ við vefslóðina, leyfðu staðsetningu og reyndu aftur.', true);
+    } else if (err.code === 3) {
+      say('Það tók of langan tíma að finna staðsetningu. Prófaðu aftur úti eða nær glugga, eða smelltu á kortið.', true);
+    } else {
+      say('Síminn fann ekki staðsetningu núna. Athugaðu að kveikt sé á staðsetningu og reyndu aftur, eða smelltu á kortið.', true);
+    }
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
 };
 const AUTO = /^(Staðsetningin mín|Valinn staður á korti|Sameiginleg leið|Uppáhaldsleið)$/;
 async function geocodeField(id, which) {
