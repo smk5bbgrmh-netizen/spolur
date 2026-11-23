@@ -10,7 +10,7 @@
 const API = {
   osrm: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/',
   nominatim: 'https://nominatim.openstreetmap.org/search',
-  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
+  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'],
   weather: 'https://api.open-meteo.com/v1/forecast',
   elevation: 'https://api.open-meteo.com/v1/elevation',
 };
@@ -31,12 +31,17 @@ async function getJSON(url, opts, what, timeoutMs = 20000) {
 }
 
 /* ---------- Leiðir ---------- */
-// Ókeypis leiðaþjónustan lokar tímabundið ef of margar fyrirspurnir koma í einu: hámark 3 samtímis.
-let osrmActive = 0; const osrmQueue = [];
-async function osrmSlot(fn) {
-  if (osrmActive >= 3) await new Promise((res) => osrmQueue.push(res));
-  osrmActive++;
-  try { return await fn(); } finally { osrmActive--; osrmQueue.shift()?.(); }
+// Ókeypis leiðaþjónustan lokar tímabundið (í nokkrar mínútur) ef of margar fyrirspurnir koma ört:
+// ein fyrirspurn í einu og a.m.k. 1 sek á milli.
+let osrmChain = Promise.resolve(), osrmLast = 0;
+function osrmSlot(fn) {
+  const run = osrmChain.then(async () => {
+    const wait = osrmLast + 1000 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    try { return await fn(); } finally { osrmLast = Date.now(); }
+  });
+  osrmChain = run.catch(() => {});
+  return run;
 }
 function osrmRoute(points) { return osrmSlot(() => osrmRouteNow(points)); }
 async function osrmRouteNow(points) {
@@ -79,7 +84,7 @@ function weatherText(code) {
 }
 async function getWeather(p) {
   const url = `${API.weather}?latitude=${p[0].toFixed(3)}&longitude=${p[1].toFixed(3)}` +
-    '&current=temperature_2m,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m' +
+    '&current=temperature_2m,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day' +
     '&hourly=temperature_2m,precipitation,snowfall&past_hours=12&forecast_hours=3&wind_speed_unit=ms&timezone=auto';
   const j = await getJSON(url, {}, 'veðurþjónustan');
   const c = j.current, h = j.hourly || {};
@@ -89,6 +94,7 @@ async function getWeather(p) {
   const w = {
     temp: c.temperature_2m, wind: c.wind_speed_10m, gust: c.wind_gusts_10m, windFrom: c.wind_direction_10m,
     windName: WIND_NAMES[Math.round(c.wind_direction_10m / 45) % 8], text: weatherText(c.weather_code), code: c.weather_code,
+    dark: c.is_day === 0,
   };
   w.ice = c.temperature_2m <= 2 && (precip12 > 0.2 || crossesZero || (c.weather_code >= 56 && c.weather_code <= 77));
   w.windy = c.wind_speed_10m >= 10 || c.wind_gusts_10m >= 18;
@@ -105,9 +111,52 @@ async function totalAscent(coords) {
   return Math.round(up);
 }
 
+/* ---------- Geymsla götugagna í símanum (IndexedDB) ---------- */
+const boxCovers = (a, b) => a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3];
+const boxOverlaps = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+const KEEP_TAGS = ['highway', 'footway', 'access', 'area', 'name', 'lit', 'surface', 'natural', 'leisure', 'landuse', 'amenity', 'shop', 'tourism', 'historic'];
+function compactEl(el) {
+  const t = {}; for (const k of KEEP_TAGS) if (el.tags?.[k] != null) t[k] = el.tags[k];
+  if (el.type === 'node') return { n: 1, id: el.id, la: el.lat, lo: el.lon, t };
+  return { id: el.id, t, g: GEO.encode((el.geometry || []).map((g) => [g.lat, g.lon])) };
+}
+function expandEl(r) {
+  if (r.n) return { type: 'node', id: r.id, lat: r.la, lon: r.lo, tags: r.t };
+  return { type: 'way', id: r.id, tags: r.t, geometry: GEO.decode(r.g).map(([lat, lon]) => ({ lat, lon })) };
+}
+const AREA_CACHE = (() => {
+  const META = 'hverfishringur.areas.v1', MAX = 12;
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('hverfishringur', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('areas');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const req = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => { const t = db.transaction('areas', mode); const q = fn(t.objectStore('areas')); t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); });
+  };
+  const list = () => { try { return JSON.parse(localStorage.getItem(META)) || []; } catch { return []; } };
+  const saveList = (l) => { try { localStorage.setItem(META, JSON.stringify(l)); } catch {} };
+  return {
+    list,
+    async get(key) { try { return await req('readonly', (s) => s.get(key)); } catch { return null; } },
+    async put(box, els) {
+      try {
+        const key = box.map((v) => v.toFixed(3)).join(',');
+        await req('readwrite', (s) => s.put(els.map(compactEl), key));
+        let l = list().filter((m) => m.key !== key); l.unshift({ key, box, t: Date.now() });
+        for (const old of l.slice(MAX)) await req('readwrite', (s) => s.delete(old.key));
+        saveList(l.slice(0, MAX));
+      } catch { /* geymslan er aukaatriði */ }
+    },
+  };
+})();
+
 /* ---------- Hverfið (OpenStreetMap gögn) ---------- */
 const STREET_TYPES = new Set(['residential', 'living_street', 'pedestrian', 'footway', 'path', 'cycleway', 'tertiary', 'secondary', 'primary', 'unclassified', 'steps', 'track', 'bridleway']);
 const MAJOR_TYPES = new Set(['primary', 'secondary', 'trunk', 'motorway', 'primary_link', 'secondary_link', 'trunk_link', 'motorway_link']);
+const ROUGH_SURFACES = new Set(['gravel', 'dirt', 'ground', 'grass', 'sand', 'mud', 'earth', 'unpaved', 'pebblestone', 'woodchips', 'rock', 'stepping_stones', 'grass_paver']);
 const POI_TYPES = {
   cafe: ['☕', 'Kaffihús'], bakery: ['🥐', 'Bakarí'], ice_cream: ['🍦', 'Ísbúð'], drinking_water: ['🚰', 'Vatnspóstur'],
   artwork: ['🎨', 'Listaverk'], viewpoint: ['🔭', 'Útsýnisstaður'], museum: ['🏛️', 'Safn'], attraction: ['⭐', 'Áhugaverður staður'],
@@ -121,11 +170,61 @@ const AREA = {
   waterCells: new Set(),    // reitir nálægt sjó/vatni
   majorCells: new Set(),    // reitir við stórar umferðargötur
   pois: new Map(),          // id -> {id, p, icon, label, name}
+  litCells: new Set(),      // reitir með upplýstum götum/stígum (lit=yes)
+  darkCells: new Set(),     // reitir með óupplýstum götum/stígum (lit=no)
+  steps: new Map(),         // reitur -> punktar á tröppum
+  rough: new Map(),         // reitur -> punktar á möl/mold/grasi o.þ.h.
+  seenWays: new Set(),
+
+  addPts(index, coords, step) {
+    for (const p of GEO.resample(coords, step)) { const k = GEO.cellKey(p); if (!index.has(k)) index.set(k, []); index.get(k).push(p); }
+  },
+  /** Hve margir metrar leiðarinnar liggja (innan `tol` m) eftir tröppum eða ójöfnum stíg. */
+  metersOn(index, coords, tol = 6) {
+    if (!index.size) return 0;
+    let m = 0;
+    for (const p of GEO.resample(coords, 10)) {
+      const near = index.get(GEO.cellKey(p)); if (!near) continue;
+      if (near.some((q) => GEO.dist(p, q) <= tol)) m += 10;
+    }
+    return m;
+  },
 
   covers(box) { return this.boxes.some((b) => b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3]); },
 
   async load(box) {
     if (this.covers(box)) return false;
+    // 1) Er svæðið geymt í símanum? Þá þarf ekki að bíða eftir netinu.
+    const cached = AREA_CACHE.list();
+    const hit = cached.find((m) => boxCovers(m.box, box));
+    if (hit) {
+      const rows = await AREA_CACHE.get(hit.key);
+      if (rows) {
+        this.ingest(rows.map(expandEl));
+        this.boxes.push(hit.box);
+        if (Date.now() - hit.t > 30 * 864e5) this.fetchBox(hit.box).then((els) => AREA_CACHE.put(hit.box, els)).catch(() => {}); // uppfæra í bakgrunni
+        return true;
+      }
+    }
+    // 2) Sækja af netinu og geyma
+    try {
+      const els = await this.fetchBox(box);
+      this.ingest(els);
+      this.boxes.push(box);
+      AREA_CACHE.put(box, els);
+      return true;
+    } catch (e) {
+      // 3) Netið brást: nota þau geymdu svæði sem skarast, ef einhver eru
+      const near = cached.filter((m) => boxOverlaps(m.box, box));
+      let any = false;
+      for (const m of near) { const rows = await AREA_CACHE.get(m.key); if (rows) { this.ingest(rows.map(expandEl)); this.boxes.push(m.box); any = true; } }
+      if (any) return true;
+      throw e;
+    }
+  },
+
+  /** Sækir götugögn frá öllum þjónum í einu og notar fyrsta svarið. */
+  async fetchBox(box) {
     const bb = box.map((v) => v.toFixed(5)).join(',');
     const q = `[out:json][timeout:25];(
       way["highway"](${bb});
@@ -138,15 +237,21 @@ const AREA = {
       node["historic"](${bb});
       node["leisure"~"^(swimming_pool|playground)$"](${bb});
     );out geom tags;`;
-    let data, lastErr;
-    for (const url of API.overpass) {
-      try { data = await getJSON(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 'kortagagnaþjónustan', 30000); break; }
-      catch (e) { lastErr = e; }
-    }
-    if (!data) throw lastErr;
-    this.ingest(data.elements || []);
-    this.boxes.push(box);
-    return true;
+    const ctrls = API.overpass.map(() => new AbortController());
+    const timer = setTimeout(() => ctrls.forEach((c) => c.abort()), 25000);
+    try {
+      const data = await Promise.any(API.overpass.map(async (url, i) => {
+        const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrls[i].signal });
+        if (!res.ok) throw new Error(String(res.status));
+        const j = await res.json();
+        if (j.remark && /error|timed out/i.test(j.remark)) throw new Error(j.remark); // þjónn gafst upp á miðri leið
+        return j;
+      }));
+      ctrls.forEach((c) => c.abort()); // hætta við hina
+      return data.elements || [];
+    } catch {
+      throw new Error('Kortagagnaþjónustan svarar ekki núna. Reyndu aftur eftir smá stund.');
+    } finally { clearTimeout(timer); }
   },
 
   ingest(elements) {
@@ -162,6 +267,15 @@ const AREA = {
       const c = el.geometry.map((g) => [g.lat, g.lon]);
       const hw = t.highway;
       if (hw) {
+        if (this.seenWays.has(el.id)) continue;
+        this.seenWays.add(el.id);
+        if (t.lit === 'yes' || t.lit === 'automatic' || t.lit === '24/7') for (const k of GEO.cellsOf(c)) this.litCells.add(k);
+        else if (t.lit === 'no') for (const k of GEO.cellsOf(c)) this.darkCells.add(k);
+        if (hw === 'steps') {
+          // Endar trappanna eru oft á venjulegum stíg; nota aðeins miðhlutann (og miðjuna á stuttum tröppum)
+          const L = GEO.length(c);
+          this.addPts(this.steps, L > 8 ? GEO.resample(c, 3).filter((p) => GEO.dist(p, c[0]) > 3 && GEO.dist(p, c[c.length - 1]) > 3) : [GEO.along(c, 0.5)], 3);
+        } else if (ROUGH_SURFACES.has(t.surface) || (hw === 'track' && !t.surface)) this.addPts(this.rough, c, 5);
         if (MAJOR_TYPES.has(hw)) for (const k of GEO.cellsOf(c, 1)) this.majorCells.add(k);
         const sidewalk = hw === 'footway' && (t.footway === 'sidewalk' || t.footway === 'crossing');
         if (STREET_TYPES.has(hw) && !sidewalk && t.access !== 'private' && t.area !== 'yes' && !this.streets.has(el.id)) {

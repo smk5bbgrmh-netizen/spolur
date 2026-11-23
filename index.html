@@ -103,6 +103,13 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .fav .t{font-weight:600;overflow-wrap:anywhere}
 .fav .m{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .fav input{padding:6px 8px}
+.alts{display:flex;flex-direction:column;gap:6px}
+.alt{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;text-align:left;border:1px solid var(--line);border-left:6px solid var(--route);border-radius:10px;background:var(--bg);color:var(--fg);padding:9px 11px;font:14px var(--font-body);cursor:pointer}
+.alt b{font:700 15px var(--font-display)}
+.alt span{color:var(--muted);font-variant-numeric:tabular-nums}
+.alt small{flex-basis:100%;font-size:13px;color:var(--muted)}
+.alt small:empty{display:none}
+.alt[aria-pressed=true]{background:var(--surface);box-shadow:0 0 0 2px var(--accent)}
 .btn.on{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
 .leaflet-container{background:var(--bg);font-family:var(--font-body)}
 .poi-icon{font-size:20px;line-height:24px;text-align:center;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
@@ -176,9 +183,11 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
         <option value="quiet">Forðast stórar umferðargötur</option>
         <option value="flat">Sem minnstar brekkur</option>
         <option value="poi">Sem flestir áhugaverðir staðir</option>
+        <option value="lit">Upplýstar götur og stígar</option>
       </select>
     </div>
 
+    <label class="check"><input type="checkbox" id="chk-stroller"> Barnavagn eða hjólastóll (forðast tröppur og möl)</label>
     <label class="check"><input type="checkbox" id="chk-explore" checked> Taktu mig þangað sem ég hef ekki verið</label>
     <label class="check"><input type="checkbox" id="chk-new" checked> Forðast götur sem ég hef þegar gengið</label>
 
@@ -186,6 +195,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
     <div id="msg" class="msg" hidden></div>
 
     <div id="result" class="view" hidden>
+      <div id="alts" class="alts" hidden></div>
       <div class="stats">
         <div class="stat"><b id="r-km">–</b><span>km</span></div>
         <div class="stat"><b id="r-min">–</b><span>mínútur</span></div>

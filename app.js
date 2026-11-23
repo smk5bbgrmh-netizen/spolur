@@ -74,7 +74,7 @@ function setBusy(b, label = 'Reikna…') {
   $('btn-gen').textContent = b ? label : 'Búa til leið';
 }
 function resetRoute() {
-  state.route = null; layers.route.clearLayers(); layers.poi.clearLayers(); $('result').hidden = true;
+  state.route = null; state.alts = null; layers.route.clearLayers(); layers.poi.clearLayers(); $('result').hidden = true;
 }
 function forgetShown() { state.shown = []; }
 
@@ -160,7 +160,7 @@ const spurLen = (coords) => findSpurs(coords).reduce((a, s) => a + s.len, 0);
  *  að gatnamótunum þar sem botnlanginn byrjar og leiðin reiknuð aftur. */
 async function routeVia(points) {
   let pts = points, r = await osrmRoute(pts);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 1; pass++) {
     const spurs = findSpurs(r.coords).filter((s) => s.len < r.dist * 0.35);
     if (!spurs.length) break;
     pts = pts.slice(); let moved = false;
@@ -196,19 +196,28 @@ function scoreDist(r, spec) {
 }
 const better = (a, b) => !b || (a.inBand && !b.inBand) || (a.inBand === b.inBand && a.err + a.spur * 2 < b.err + b.spur * 2);
 
+// Hve mikið lengra gatnakerfið gerir hringinn en beinn hringur. Appið lærir þetta fyrir hverfið
+// svo það hitti fyrr á rétta vegalengd (færri fyrirspurnir til leiðaþjónustunnar).
+let DETOUR = (() => { try { return parseFloat(localStorage.getItem('hverfishringur.detour')) || 1.25; } catch { return 1.25; } })();
+function learnDetour(ratio) {
+  DETOUR = Math.max(1, Math.min(2.2, DETOUR * 0.7 + ratio * 0.3));
+  try { localStorage.setItem('hverfishringur.detour', DETOUR.toFixed(3)); } catch {}
+}
+
 async function loopCandidate(start, spec, cov) {
   const target = spec.aim;
-  let radius = target / (2 * Math.PI * 1.25); // gatnakerfið er ~25% lengra en beinn hringur
+  let radius = target / (2 * Math.PI * DETOUR);
   const dir = pickDirection(start, radius * 2.4, cov);
   const n = target > 6000 ? 4 : 3;
   const jitter = Array.from({ length: n }, () => [rand(-18, 18), rand(0.85, 1.15)]);
   let best = null;
-  for (let it = 0; it < 5; it++) {
+  for (let it = 0; it < 4; it++) {
     const center = GEO.dest(start, dir, radius), back = (dir + 180) % 360;
     const wps = jitter.map(([da, dr], i) => GEO.dest(center, back + (360 / (n + 1)) * (i + 1) + da, radius * dr));
     const r = scoreDist(await routeVia([start, ...wps, start]), spec);
+    if (r.spur < 0.1) learnDetour(r.dist / (2 * Math.PI * radius));
     if (better(r, best)) best = r;
-    if (r.inBand && r.err <= 0.05 && r.spur < 0.02) break;
+    if (r.inBand && r.spur < 0.02) break;
     radius *= Math.max(0.5, Math.min(1.8, target / r.dist));
   }
   return best;
@@ -236,11 +245,11 @@ async function destCandidate(start, dest, spec, cov) {
   const along = rand(-0.25, 0.25) * GEO.dist(start, dest), half = GEO.dist(start, dest) / 2;
   let h = Math.sqrt(Math.max(0, (target / 2.5) ** 2 - half ** 2)) || target / 5;
   let best = null;
-  for (let it = 0; it < 5; it++) {
+  for (let it = 0; it < 4; it++) {
     const via = GEO.dest(GEO.dest(mid, base, along), base + side, h);
     const r = scoreDist(await routeVia([start, via, dest]), spec);
     if (better(r, best)) best = r;
-    if (r.inBand && r.err <= 0.05 && r.spur < 0.02) break;
+    if (r.inBand && r.spur < 0.02) break;
     h *= Math.max(0.4, Math.min(2, (target - direct.dist * 0.6) / Math.max(1, r.dist - direct.dist * 0.6)));
   }
   return best;
@@ -249,10 +258,11 @@ async function destCandidate(start, dest, spec, cov) {
 /** Mælir eiginleika leiðar: nýjar slóðir, endurtekning, sjór, gróður, umferð, staðir. */
 function analyze(r, seen) {
   const pts = GEO.resample(r.coords, 20), last = new Map();
-  let fresh = 0, repeat = 0, sea = 0, green = 0, major = 0;
+  let fresh = 0, repeat = 0, sea = 0, green = 0, major = 0, lit = 0, dark = 0;
   pts.forEach((p, i) => {
     const k = GEO.cellKey(p);
     if (!seen.has(k)) fresh++;
+    if (AREA.litCells.has(k)) lit++; else if (AREA.darkCells.has(k)) dark++;
     if (last.has(k) && i - last.get(k) > 6) repeat++;
     last.set(k, i);
     if (AREA.waterCells.has(k)) sea++;
@@ -260,7 +270,8 @@ function analyze(r, seen) {
     if (i % 3 === 0 && AREA.inGreen(p)) green += 3;
   });
   const n = Math.max(1, pts.length);
-  Object.assign(r, { novelty: fresh / n, backtrack: repeat / n, sea: sea / n, green: Math.min(1, green / n), major: major / n, pois: poisNear(r.coords) });
+  Object.assign(r, { novelty: fresh / n, backtrack: repeat / n, sea: sea / n, green: Math.min(1, green / n), major: major / n, pois: poisNear(r.coords),
+    lit: lit / n, dark: dark / n, stepsM: AREA.metersOn(AREA.steps, r.coords), roughM: AREA.metersOn(AREA.rough, r.coords, 5) });
   return r;
 }
 function poisNear(coords) {
@@ -290,6 +301,11 @@ function cost(r, o) {
   if (o.pref === 'quiet') c += r.major * 2.5;
   if (o.pref === 'flat') c += (r.ascent || 0) / Math.max(1, r.dist / 1000) / 25;
   if (o.pref === 'poi') c -= Math.min(r.pois.length, 10) * 0.12;
+  // Upplýstar leiðir: sterkt ef það er valin ósk, vægar sjálfkrafa þegar dimmt er
+  const litW = o.pref === 'lit' ? 1 : o.weather?.dark ? 0.5 : 0;
+  if (litW) c += litW * (r.dark * 4 - r.lit * 2);
+  // Barnavagn eða hjólastóll: tröppur eru nánast bannaðar, möl og mold óæskileg
+  if (o.stroller) c += (r.stepsM > 0 ? 6 + r.stepsM / 20 : 0) + (r.roughM / Math.max(1, r.dist)) * 6;
   if (o.weather?.windy) {
     if (o.pref !== 'sea') c += r.sea * 1.2;
     if (state.mode === 'loop') c += GEO.angleDiff(GEO.bearing(r.coords[0], GEO.along(r.coords, 0.3)), o.weather.windFrom) / 180 * 0.6;
@@ -329,30 +345,39 @@ async function generate() {
     const pref = $('in-pref').value, avoid = $('chk-new').checked;
     const seen = new Set(visited()); for (const c of state.shown) for (const k of GEO.cellsOf(c)) seen.add(k);
     const cov = AREA.streets.size ? AREA.coverage(visited()) : null;
-    const n = pref || $('chk-explore').checked ? 5 : 4;
+    const n = pref || $('chk-explore').checked || $('chk-stroller').checked ? 5 : 4;
     const spec = targetSpec();
     const batch = (m = n) => Promise.all(Array.from({ length: m }, () =>
       (state.mode === 'loop' ? loopCandidate(state.start, spec, cov) : destCandidate(state.start, state.dest, spec, cov)).catch((e) => ({ error: e }))));
     let all = await batch();
     // Ef engin leið er innan 10% eða allar fara fram og til baka: reyna aðra umferð
     if (all.some((r) => !r.error) && !all.some((r) => !r.error && r.inBand && r.spur < 0.03) && !all.some((r) => r.tooShort)) {
-      showMsg('Leita að betri leið…'); all = all.concat(await batch(3));
+      showMsg('Leita að betri leið…'); all = all.concat(await batch(2));
     }
     const results = all.filter((r) => !r.error);
     if (!results.length) throw all[0].error;
     const rejectedCells = state.rejected.map((enc) => GEO.cellsOf(GEO.decode(enc), 1, 30));
     results.forEach((r) => { analyze(r, seen); r.rejectSim = rejectedSimilarity(r, rejectedCells); });
     if (pref === 'flat') await Promise.all(results.map(async (r) => { try { r.ascent = await totalAscent(r.coords); } catch { r.ascent = 0; } }));
-    const opts = { avoid, pref, weather: state.weather };
-    results.sort((a, b) => cost(a, opts) - cost(b, opts));
+    const stroller = $('chk-stroller').checked;
+    const opts = { avoid, pref, weather: state.weather, stroller };
+    results.forEach((r) => { r.cost = cost(r, opts); });
+    results.sort((a, b) => a.cost - b.cost);
 
-    const best = results[0];
-    state.route = best; state.shown.push(best.coords);
+    const alts = pickAlternatives(results);
+    const best = alts[0];
+    state.alts = alts.length > 1 ? alts : null;
+    state.route = best; for (const a of alts) state.shown.push(a.coords);
     $('shared-banner').hidden = true;
     drawRoute(best);
     if (best.tooShort) notes.unshift('Beina leiðin er lengri en markmiðið þitt.');
     else if (!best.inBand) notes.unshift(spec.under ? 'Fann ekki leið sem passar í tímann, þetta er næst því.' : 'Fann ekki leið innan 10% af vegalengdinni, þetta er næst því.');
+    if (alts.length > 1) notes.unshift(`${alts.length} leiðir í boði – veldu hér fyrir neðan eða smelltu á línu á kortinu.`);
     if (best.spur >= 0.03) notes.push('Á leiðinni er stuttur kafli sem er genginn fram og til baka.');
+    const haveData = AREA.streets.size > 0;
+    if (state.weather?.dark && pref !== 'lit' && haveData) notes.push('Það er dimmt úti, svo appið tók upplýstar leiðir fram yfir aðrar.');
+    if (stroller && !haveData) notes.push('Gat ekki athugað tröppur og möl af því að götugögn vantar.');
+    else if (stroller && best.stepsM > 0) notes.push('⚠ Athugið: fann enga leið alveg án trappa.');
     if (state.weather?.windy && state.mode === 'loop') notes.push(`Leiðin byrjar á móti ${state.weather.windName}áttinni.`);
     showMsg(['Tilbúið.', ...notes].join(' '));
   } catch (e) {
@@ -363,10 +388,60 @@ async function generate() {
 /* =========================================================
  * Birting leiðar, kortaöpp, deiling og GPX
  * ========================================================= */
-function drawRoute(r) {
+/** Velur allt að 3 góðar leiðir sem eru ólíkar hver annarri (deila minna en 60% af götunum). */
+function pickAlternatives(sorted) {
+  const best = sorted[0], out = [best], sets = [GEO.cellsOf(best.coords)];
+  for (const r of sorted.slice(1)) {
+    if (out.length >= 3) break;
+    if (best.inBand && !r.inBand) continue;                  // aðeins leiðir sem standast vegalengdarmörkin
+    if (r.spur >= 0.03 || r.cost > best.cost + 1.5) continue; // og eru ekki miklu verri
+    const mine = GEO.cellsOf(r.coords);
+    const similar = sets.some((s) => { let hit = 0; for (const k of mine) if (s.has(k)) hit++; return hit / Math.min(mine.size, s.size) > 0.6; });
+    if (!similar) { out.push(r); sets.push(mine); }
+  }
+  return out;
+}
+/** Stutt lýsing á því hvað einkennir leiðina. */
+function altTags(r) {
+  const t = [];
+  if (r.sea > 0.25) t.push('🌊 við sjóinn');
+  if (r.green > 0.3) t.push('🌳 grænt');
+  if (r.lit > 0.4 && r.dark < 0.1) t.push('💡 upplýst');
+  if (r.novelty > 0.6) t.push('✨ nýjar slóðir');
+  if (r.major < 0.05 && AREA.streets.size) t.push('🤫 rólegt');
+  if (r.pois?.length >= 3) t.push(`📍 ${r.pois.length} staðir`);
+  if (r.stepsM > 0 && $('chk-stroller').checked) t.push('⚠ tröppur');
+  return t.slice(0, 2).join(' · ');
+}
+const ALT_COLORS = ['--route', '--walked', '--todo'];
+function renderAlts(current) {
+  const box = $('alts'); box.textContent = '';
+  const alts = state.alts?.includes(current) ? state.alts : null;
+  box.hidden = !alts;
+  if (!alts) return;
+  const pace = parseFloat($('in-pace').value);
+  alts.forEach((a, i) => {
+    const b = document.createElement('button');
+    b.className = 'alt'; b.setAttribute('aria-pressed', a === current);
+    b.style.borderLeftColor = css(ALT_COLORS[i]);
+    b.innerHTML = `<b>Leið ${i + 1}</b> <span>${fmtKm(a.dist)} km · ${Math.round(a.dist / 1000 / pace * 60)} mín</span><small></small>`;
+    b.querySelector('small').textContent = altTags(a);
+    b.onclick = () => { state.route = a; drawRoute(a, false); };
+    box.appendChild(b);
+  });
+}
+
+function drawRoute(r, fit = true) {
   layers.route.clearLayers(); layers.poi.clearLayers();
-  L.polyline(r.coords, { color: css('--route'), weight: 6, opacity: 0.9 }).addTo(layers.route);
-  map.fitBounds(L.polyline(r.coords).getBounds(), { padding: [30, 30] });
+  const alts = state.alts?.includes(r) ? state.alts : null;
+  if (alts) alts.forEach((a, i) => {
+    if (a === r) return;
+    L.polyline(a.coords, { color: css(ALT_COLORS[i]), weight: 5, opacity: 0.55, dashArray: '8 6' })
+      .on('click', () => { state.route = a; drawRoute(a, false); }).addTo(layers.route);
+  });
+  L.polyline(r.coords, { color: css(ALT_COLORS[alts ? alts.indexOf(r) : 0]), weight: 7, opacity: 0.95 }).addTo(layers.route);
+  if (fit) map.fitBounds(L.featureGroup(layers.route.getLayers()).getBounds(), { padding: [30, 30] });
+  renderAlts(r);
   const pace = parseFloat($('in-pace').value);
   $('r-km').textContent = fmtKm(r.dist);
   $('r-min').textContent = Math.round(r.dist / 1000 / pace * 60);
@@ -921,6 +996,9 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
   };
 }
 for (const id of ['in-km', 'in-min', 'in-pace', 'in-pref']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+// Barnavagnsstillingin er munuð á milli skipta
+try { $('chk-stroller').checked = localStorage.getItem('hverfishringur.stroller') === '1'; } catch {}
+$('chk-stroller').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.stroller', $('chk-stroller').checked ? '1' : '0'); } catch {} forgetShown(); });
 $('btn-gen').onclick = async () => {
   try {
     if ($('start-input').dataset.done !== $('start-input').value.trim()) await geocodeField('start-input', 'start');

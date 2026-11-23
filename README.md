@@ -7,7 +7,10 @@ Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna h
 - **Hringur heim** eftir vegalengd, tíma eða hvoru tveggja, eða **leið á aðra endastöð** (með krók ef þú vilt fara lengra).
 - **Taktu mig þangað sem ég hef ekki verið:** hringurinn er beint í átt að ókönnuðum götum.
 - **Forðast gengnar götur:** appið prófar 4–5 leiðir og velur þá sem fer mest um nýjar slóðir. „Annar hringur" gefur nýja tillögu.
-- **Hvernig leið?** Við sjóinn, græn svæði, forðast stórar umferðargötur, sem minnstar brekkur eða sem flestir áhugaverðir staðir.
+- **Vegalengd:** innan ±10% af óskaðri vegalengd. Ef aðeins tími er gefinn er leiðin allt að 10% styttri, aldrei lengri. Appið forðast að ganga sömu götu eða stíg fram og til baka.
+- **2–3 leiðir til að velja á milli**, hver með sinn lit á kortinu og stutta lýsingu (t.d. „við sjóinn", „upplýst").
+- **Hvernig leið?** Við sjóinn, græn svæði, forðast stórar umferðargötur, sem minnstar brekkur, sem flestir áhugaverðir staðir eða upplýstar götur og stígar. Þegar dimmt er velur appið sjálfkrafa upplýstar leiðir eftir föngum.
+- **Barnavagn eða hjólastóll:** forðast tröppur og malar- eða moldarstíga (stillingin er munuð).
 - **Áhugaverðir staðir á leiðinni:** kaffihús, listaverk, útsýnisstaðir, söfn, sögustaðir, sundlaugar og fleira, á kortinu og í lista.
 - **Veður:** hiti, vindur og hálkuviðvörun. Í hvassviðri velur appið leið frá sjónum og lætur þig byrja á móti vindi.
 - **Raddleiðsögn** á íslensku meðan þú gengur, með viðvörun ef þú ferð af leið. Einnig hægt að opna í Google Maps eða Apple Maps.
@@ -43,6 +46,6 @@ Staðsetning virkar aðeins yfir HTTPS, svo appið þarf að vera hýst:
 - Götur, græn svæði, sjór og staðir: Overpass API (OpenStreetMap)
 - Veður og hæð: Open-Meteo
 - Heimilisföng: Nominatim
-- Gögn: geymd á tækinu (localStorage)
+- Gögn: geymd á tækinu (localStorage). Götugögn hverfisins eru geymd í IndexedDB í 30 daga, svo appið virkar hratt og líka þegar kortagagnaþjónustan liggur niðri.
 
 Opnu þjónusturnar eru ókeypis en ætlaðar til hóflegrar notkunar. Ef appið fer til margra notenda þarf að skipta yfir í t.d. GraphHopper, OpenRouteService eða Google Routes API (með lykli).
