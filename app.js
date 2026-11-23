@@ -318,7 +318,7 @@ async function resolveStop(spec) {
   if (kind === 'addr') {
     const q = $('stop-input').value.trim();
     if (!q) throw new Error('Skrifaðu heimilisfangið sem þú vilt stoppa á.');
-    if (!stopCache.has(q)) stopCache.set(q, await geocode(q));
+    if (!stopCache.has(q)) stopCache.set(q, await geocode(q)); // venjulega þegar valið í valglugganum (pickStop)
     return { p: stopCache.get(q), icon: '📍', name: q };
   }
   const k = STOP_KINDS[kind];
@@ -1435,17 +1435,73 @@ $('btn-gps').onclick = () => {
   }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
 };
 const AUTO = /^(Staðsetningin mín|Valinn staður á korti|Sameiginleg leið|Uppáhaldsleið)$/;
+
+/* ---------- Heimilisfangaleit með valglugga ----------
+ * Ef fleiri en eitt heimilisfang passar (t.d. sama gata í Reykjavík og á Blönduósi)
+ * birtist listi undir reitnum, næstu staðirnir efst, og notandinn velur. */
+const pending = new Map(); // reitur -> { q, promise, close }
+function pickPlace(id, q) {
+  const cur = pending.get(id);
+  if (cur && cur.q === q) return cur.promise; // sama leit í gangi (t.d. bæði „change" og „Búa til leið")
+  cur?.close(null);
+  let close = null, cancelled = false;
+  const promise = (async () => {
+    const near = state.start || [map.getCenter().lat, map.getCenter().lng];
+    const list = await geocodeMany(q, near);
+    if (cancelled) return null; // notandinn breytti reitnum meðan leitað var
+    if (!list.length) throw new Error(`Fann ekki „${q}". Prófaðu að bæta við bæjarnafni.`);
+    if (list.length === 1) return list[0];
+    return await new Promise((resolve) => { close = resolve; showChoices(id, list, resolve); });
+  })().finally(() => { if (pending.get(id)?.promise === promise) pending.delete(id); hideChoices(id); });
+  pending.set(id, { q, promise, close: (v) => { cancelled = true; close?.(v); } });
+  return promise;
+}
+function hideChoices(id) { const box = $(id + '-choices'); if (box) { box.hidden = true; box.textContent = ''; } }
+function showChoices(id, list, resolve) {
+  const box = $(id + '-choices'); box.textContent = '';
+  const head = document.createElement('div'); head.className = 'choices-head';
+  head.textContent = `${list.length} staðir passa. Hvern áttu við?`;
+  box.appendChild(head);
+  for (const c of list.slice(0, 8)) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'choice';
+    b.innerHTML = '<b></b><span></span>';
+    b.querySelector('b').textContent = c.title;
+    b.querySelector('span').textContent = c.sub + (c.d ? ` · ${c.d < 1000 ? Math.round(c.d / 10) * 10 + ' m' : fmtKm(c.d) + ' km'} frá kortinu` : '');
+    b.onclick = () => resolve(c);
+    box.appendChild(b);
+  }
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'icon-btn'; cancel.textContent = 'Hætta við';
+  cancel.onclick = () => resolve(null);
+  box.appendChild(cancel);
+  box.hidden = false;
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+/** Finnur heimilisfangið í reitnum og setur það sem upphafsstað eða endastöð. Skilar false ef hætt var við. */
 async function geocodeField(id, which) {
   const v = $(id).value.trim();
-  if (!v || AUTO.test(v)) return;
-  const p = await geocode(v);
-  map.setView(p, 15);
-  which === 'start' ? setStart(p) : setDest(p);
-  $(id).dataset.done = v;
+  if (!v || AUTO.test(v) || $(id).dataset.done === v) return true;
+  const hit = await pickPlace(id, v);
+  if (!hit) return false;
+  map.setView(hit.p, 15);
+  which === 'start' ? setStart(hit.p, hit.label) : setDest(hit.p, hit.label);
+  $(id).dataset.done = hit.label; // fullt heimilisfang með bæjarnafni, svo það sjáist hvað var valið
+  return true;
+}
+/** Stopp á eigin heimilisfangi: sama valgluggi; valinn staður geymdur svo leiðasmíðin noti hann. */
+async function pickStop() {
+  const v = $('stop-input').value.trim();
+  if (!v || stopCache.has(v)) return true;
+  const hit = await pickPlace('stop-input', v);
+  if (!hit) return false;
+  stopCache.set(hit.label, hit.p); $('stop-input').value = hit.label;
+  return true;
 }
 for (const [id, which] of [['start-input', 'start'], ['dest-input', 'dest']]) {
   $(id).addEventListener('change', () => geocodeField(id, which).then(() => showMsg('')).catch((e) => showMsg(e.message, true)));
+  $(id).addEventListener('input', () => pending.get(id)?.close(null)); // ný leit: loka gömlum lista
 }
+$('stop-input').addEventListener('change', () => pickStop().catch((e) => showMsg(e.message, true)));
+$('stop-input').addEventListener('input', () => pending.get('stop-input')?.close(null));
 for (const b of document.querySelectorAll('#seg-mode button')) {
   b.onclick = () => {
     state.mode = b.dataset.mode;
@@ -1473,8 +1529,11 @@ try { $('chk-stroller').checked = localStorage.getItem('hverfishringur.stroller'
 $('chk-stroller').addEventListener('change', () => { try { localStorage.setItem('hverfishringur.stroller', $('chk-stroller').checked ? '1' : '0'); } catch {} forgetShown(); });
 $('btn-gen').onclick = async () => {
   try {
-    if ($('start-input').dataset.done !== $('start-input').value.trim()) await geocodeField('start-input', 'start');
-    if (state.mode === 'dest' && $('dest-input').dataset.done !== $('dest-input').value.trim()) await geocodeField('dest-input', 'dest');
+    const waiting = ['start-input', 'dest-input', 'stop-input'].some((id) => pending.has(id));
+    if (waiting) showMsg('Veldu rétt heimilisfang í listanum hér fyrir ofan.');
+    if (!await geocodeField('start-input', 'start')) return showMsg('');
+    if (state.mode === 'dest' && !await geocodeField('dest-input', 'dest')) return showMsg('');
+    if ($('in-stop').value === 'addr' && !await pickStop()) return showMsg('');
   } catch (e) { return showMsg(e.message, true); }
   generate();
 };

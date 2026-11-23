@@ -60,12 +60,33 @@ async function osrmRouteNow(points) {
   return { coords: r.geometry.coordinates.map(([lng, lat]) => [lat, lng]), dist: r.distance, steps };
 }
 
-async function geocode(q) {
-  const base = `${API.nominatim}?format=json&limit=1&q=${encodeURIComponent(q)}`;
+/** Öll heimilisföng sem passa við leitina (t.d. sama gata í mörgum bæjum), með bæjarnafni,
+ *  raðað þannig að þau næstu `near` komi fyrst. */
+async function geocodeMany(q, near) {
+  const base = `${API.nominatim}?format=json&addressdetails=1&limit=10&q=${encodeURIComponent(q)}`;
   let j = await getJSON(base + '&countrycodes=is', { headers: { 'Accept-Language': 'is' } }, 'heimilisfangaleitin');
   if (!j.length) j = await getJSON(base, { headers: { 'Accept-Language': 'is' } }, 'heimilisfangaleitin');
-  if (!j.length) throw new Error(`Fann ekki „${q}". Prófaðu að bæta við bæjarnafni.`);
-  return [parseFloat(j[0].lat), parseFloat(j[0].lon)];
+  const seen = new Set(), out = [];
+  for (const x of j) {
+    const a = x.address || {}, p = [parseFloat(x.lat), parseFloat(x.lon)];
+    const street = a.road || a.pedestrian || a.footway || a.square || '';
+    const title = (street ? `${street}${a.house_number ? ' ' + a.house_number : ''}` : '') || x.name || String(x.display_name || '').split(',')[0];
+    const town = a.town || a.city || a.village || a.hamlet || a.suburb || a.municipality || a.county || '';
+    const sub = [a.postcode, town].filter(Boolean).join(' ') || String(x.display_name || '').split(',').slice(1, 3).join(',').trim();
+    const label = [title, town].filter(Boolean).join(', ');
+    const key = label.toLowerCase();
+    // Sama heimilisfang getur komið oftar en einu sinni (hús og inngangur); taka bara eitt
+    if (seen.has(key) || out.some((o) => GEO.dist(o.p, p) < 40)) continue;
+    seen.add(key);
+    out.push({ p, title, sub, label, d: near ? GEO.dist(near, p) : 0 });
+  }
+  if (near) out.sort((x, y) => x.d - y.d);
+  return out;
+}
+async function geocode(q) {
+  const list = await geocodeMany(q);
+  if (!list.length) throw new Error(`Fann ekki „${q}". Prófaðu að bæta við bæjarnafni.`);
+  return list[0].p;
 }
 
 /** Leitar að stöðum (t.d. „bakery") innan `r` metra frá `p`. Notað þegar götugögn vantar. */
