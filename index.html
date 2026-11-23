@@ -151,6 +151,9 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .how summary{cursor:pointer;color:var(--accent);font-weight:600}
 .how ul{margin:8px 0;padding-left:20px}
 .how p{margin:0;color:var(--muted);font-size:13px}
+.feedback-link{text-align:center;margin:18px 0 4px}
+.feedback-link a{color:var(--accent);font-weight:600;text-decoration:none}
+.feedback-link a:hover{text-decoration:underline}
 .btn.on{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
 .leaflet-container{background:var(--bg);font-family:var(--font-body)}
 .poi-icon{font-size:20px;line-height:24px;text-align:center;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
@@ -398,6 +401,8 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
     <button class="btn sec sm" id="btn-forget-rejected" hidden></button>
     <textarea id="backup" hidden rows="4" style="font:12px monospace"></textarea>
   </div>
+  <!-- Athugasemdir frá prófurum (síða á claude.ai sem eigandinn deilir með prófurunum) -->
+  <p class="small feedback-link"><a href="https://claude.ai/artifact/PpEoGuVu1i5Thvx4gwYLQJ" target="_blank" rel="noopener">💬 Ertu að prófa appið? Sendu athugasemd</a></p>
 </section>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
