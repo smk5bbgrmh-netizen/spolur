@@ -978,7 +978,7 @@ async function beginTrack(r) {
   $('sight-now').hidden = true;
   const free = r ? null : { sights: [], titles: new Set(), lookedAt: null, looking: false };
   if (r?.steps?.length) startNav(r); else { state.nav = null; speak(free ? 'Góða ferð. Ég skrái gönguna og tel stigin.' : 'Góða ferð'); }
-  state.track = { coords: [], startedAt: Date.now(), wx: weatherNow(), watch: null, timer: null, free, kmSaid: 0, onNew: null, ptsAt: 0,
+  state.track = { coords: [], times: [], startedAt: Date.now(), wx: weatherNow(), watch: null, timer: null, free, kmSaid: 0, onNew: null, ptsAt: 0,
     line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
   let first = true;
   state.track.watch = navigator.geolocation.watchPosition((pos) => {
@@ -990,7 +990,7 @@ async function beginTrack(r) {
     if (free) freeWalkPosition(p);
     checkSights(p);
     if (c.length && GEO.dist(c[c.length - 1], p) < 5) return;
-    c.push(p); state.track.line.addLatLng(p);
+    c.push(p); state.track.times.push(Date.now()); state.track.line.addLatLng(p);
   }, () => showMsg('Missti samband við GPS.', true), { enableHighAccuracy: true });
   state.track.timer = setInterval(updateTrack, 1000);
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
@@ -1035,7 +1035,7 @@ function freeWalkPosition(p) {
 function livePoints(t) {
   const pts = GEO.resample(t.coords, 20), v = visited();
   let fresh = 0; for (const q of pts) if (!v.has(GEO.cellKey(q))) fresh++;
-  return walkPoints({ dist: GEO.length(t.coords), novelty: fresh / Math.max(1, pts.length), date: new Date(t.startedAt).toISOString(), wx: t.wx }).total;
+  return walkPoints({ dist: GEO.length(t.coords), ptsDist: walkingDist(t.coords, t.times), novelty: fresh / Math.max(1, pts.length), date: new Date(t.startedAt).toISOString(), wx: t.wx }).total;
 }
 function updateTrack() {
   const t = state.track; if (!t) return;
@@ -1065,12 +1065,12 @@ $('btn-finish').onclick = () => {
   // Vista staðina sem gengið var framhjá (eða sem eru nálægt GPS-ferlinum)
   const r = t.free ? null : state.route;
   const passed = ((t.free || r)?.sights || []).filter((s) => s.passed || t.coords.some((c) => GEO.dist(c, s.p) < 60));
-  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), ...(t.free ? { mode: 'free' } : {}), favId: r?.favId, sights: sightsForWalk(passed), wx: t.wx, stop: r?.stop?.name || undefined });
+  addWalk({ coords: t.coords, dist: GEO.length(t.coords), ptsDist: Math.round(walkingDist(t.coords, t.times)), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), ...(t.free ? { mode: 'free' } : {}), favId: r?.favId, sights: sightsForWalk(passed), wx: t.wx, stop: r?.stop?.name || undefined });
 };
 $('btn-markdone').onclick = () => {
   if (!state.route) return;
   const sec = Math.round(state.route.dist / 1000 / parseFloat($('in-pace').value) * 3600);
-  addWalk({ coords: state.route.coords, dist: state.route.dist, seconds: sec, tracked: false, date: new Date(Date.now() - sec * 1000).toISOString(), favId: state.route.favId, sights: sightsForWalk(state.route.sights), wx: weatherNow(), stop: state.route.stop?.name || undefined });
+  addWalk({ coords: state.route.coords, dist: state.route.dist, seconds: sec, tracked: false, noPts: true, date: new Date(Date.now() - sec * 1000).toISOString(), favId: state.route.favId, sights: sightsForWalk(state.route.sights), wx: weatherNow(), stop: state.route.stop?.name || undefined });
 };
 
 /* =========================================================
@@ -1097,8 +1097,11 @@ function addWalk(w) {
   if (p.iceland) extra.push(`${p.iceland} Íslandsbónus 🌧️`);
   const doneNow = scoreAfter.challenges.filter((c, i) => c.done && !scoreBefore.challenges[i]?.done);
   const levelUp = scoreAfter.title.i > scoreBefore.title.i;
+  const fast = walk.dist - countedDist(walk);
+  if (walk.noPts) return showMsg(`Vistað í söguna: ${fmtKm(walk.dist)} km. Engin stig, því gangan var ekki skráð með GPS. Ýttu á „Byrja að ganga" næst til að fá stig.`);
   showMsg(`Vistað: ${fmtKm(walk.dist)} km, þar af ${Math.round(walk.novelty * 100)}% nýjar slóðir. ` +
     `🏅 +${p.total} stig${extra.length ? ` (${extra.join(', ')})` : ''}.` +
+    (fast > 100 ? ` ${fmtKm(fast)} km voru farnir hraðar en 20 km/klst og gefa ekki stig.` : '') +
     (doneNow.length ? ` Áskorun kláruð: ${doneNow.map((c) => c.icon + ' ' + c.label).join(', ')} (+${CHALLENGE_BONUS * doneNow.length} stig)!` : '') +
     (levelUp ? ` Nýr titill: ${scoreAfter.title.cur[1]} ${scoreAfter.title.cur[2]}!` : '') +
     (gained.length ? ` Nýr áfangi: ${gained.map((b) => b.icon + ' ' + b.name).join(', ')}!` : ''));
@@ -1168,7 +1171,7 @@ const titleFor = (pts) => { let i = 0; while (i + 1 < TITLES.length && pts >= TI
 
 /** Fjöldi daga í röð sem gengið hefur verið, til og með hverjum degi. */
 function streakByDay() {
-  const days = [...new Set(state.walks.map((w) => { const d = new Date(w.date); d.setHours(0, 0, 0, 0); return d.getTime(); }))].sort((a, b) => a - b);
+  const days = [...new Set(state.walks.filter((w) => countedDist(w) > 0).map((w) => { const d = new Date(w.date); d.setHours(0, 0, 0, 0); return d.getTime(); }))].sort((a, b) => a - b);
   const m = new Map(); let run = 0, prev = null;
   for (const t of days) { run = prev != null && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1; m.set(t, run); prev = t; }
   return m;
@@ -1180,9 +1183,25 @@ function weatherNow() {
   const w = state.weather; if (!w) return null;
   return { windy: !!w.windy, wet: w.code >= 51, cold: w.temp <= 0, dark: !!w.dark };
 }
+/* ---------- Varnir gegn svindli ----------
+ * Stig fást bara fyrir vegalengd sem sannanlega var gengin eða hlaupin:
+ *  - ferðir vistaðar án GPS gefa engin stig (noPts)
+ *  - kaflar farnir hraðar en 20 km/klst (bíll, strætó, rafhlaupahjól) eru ekki taldir með (ptsDist) */
+const MAX_SPEED = 20 / 3.6; // m/s
+/** Vegalengd á göngu- eða hlaupahraða, út frá tímastimplum (ms) hvers punkts. */
+function walkingDist(coords, times) {
+  let d = 0;
+  for (let i = 1; i < coords.length; i++) {
+    const seg = GEO.dist(coords[i - 1], coords[i]), dt = (times[i] - times[i - 1]) / 1000;
+    if (dt > 0 && seg / dt <= MAX_SPEED) d += seg;
+  }
+  return d;
+}
+/** Vegalengdin sem gefur stig. Eldri ferðir (fyrir varnirnar) halda sinni vegalengd. */
+const countedDist = (w) => (w.noPts ? 0 : Math.min(w.dist, w.ptsDist ?? w.dist));
 /** Stig fyrir eina ferð, með sundurliðun. */
 function walkPoints(w, streaks = streakByDay()) {
-  const km = w.dist / 1000;
+  const km = countedDist(w) / 1000;
   const base = km * PTS_PER_KM, explore = km * PTS_PER_KM * (w.novelty || 0); // nýjar götur gefa tvöföld stig
   const streak = streaks.get(dayStart(w.date)) || 1;
   const mult = streak >= 7 ? 1.5 : streak >= 3 ? 1.2 : 1;
@@ -1194,14 +1213,14 @@ function walkPoints(w, streaks = streakByDay()) {
 /* ---------- Vikulegar áskoranir ---------- */
 const nWord = (n, one, many) => `${fmtInt(n)} ${Math.round(n) % 10 === 1 && Math.round(n) % 100 !== 11 ? one : many}`;
 const CHALLENGES = [
-  { id: 'km', make: (r) => { const t = [10, 15, 20, 25][Math.floor(r() * 4)]; return { icon: '📏', label: `Gakktu ${t} km í vikunni`, target: t, value: (ws) => ws.reduce((s, w) => s + w.dist, 0) / 1000, fmt: (v) => `${fmt1(v)} km` }; } },
-  { id: 'new', make: (r) => { const t = [2, 3, 5][Math.floor(r() * 3)]; return { icon: '✨', label: `Gakktu ${t} km um götur sem þú hefur aldrei gengið`, target: t, value: (ws) => ws.reduce((s, w) => s + w.dist * (w.novelty || 0), 0) / 1000, fmt: (v) => `${fmt1(v)} km` }; } },
+  { id: 'km', make: (r) => { const t = [10, 15, 20, 25][Math.floor(r() * 4)]; return { icon: '📏', label: `Gakktu ${t} km í vikunni`, target: t, value: (ws) => ws.reduce((s, w) => s + countedDist(w), 0) / 1000, fmt: (v) => `${fmt1(v)} km` }; } },
+  { id: 'new', make: (r) => { const t = [2, 3, 5][Math.floor(r() * 3)]; return { icon: '✨', label: `Gakktu ${t} km um götur sem þú hefur aldrei gengið`, target: t, value: (ws) => ws.reduce((s, w) => s + countedDist(w) * (w.novelty || 0), 0) / 1000, fmt: (v) => `${fmt1(v)} km` }; } },
   { id: 'days', make: (r) => { const t = [3, 4, 5][Math.floor(r() * 3)]; return { icon: '📅', label: `Farðu út ${t} mismunandi daga`, target: t, value: (ws) => new Set(ws.map((w) => dayKey(new Date(w.date)))).size, fmt: (v) => nWord(v, "dagur", "dagar") }; } },
-  { id: 'steps', make: (r) => { const t = [30000, 40000, 50000][Math.floor(r() * 3)]; return { icon: '👣', label: `Náðu ${fmtInt(t)} skrefum í vikunni${strideFor(5.5) ? '' : ' (settu inn hæð á Ný leið)'}`, target: t, value: (ws) => ws.reduce((s, w) => s + walkSteps(w), 0), fmt: (v) => `${fmtInt(v)} skref` }; } },
+  { id: 'steps', make: (r) => { const t = [30000, 40000, 50000][Math.floor(r() * 3)]; return { icon: '👣', label: `Náðu ${fmtInt(t)} skrefum í vikunni${strideFor(5.5) ? '' : ' (settu inn hæð á Ný leið)'}`, target: t, value: (ws) => ws.reduce((s, w) => s + walkSteps(w) * (countedDist(w) / (w.dist || 1)), 0), fmt: (v) => `${fmtInt(v)} skref` }; } },
   { id: 'stop', make: () => ({ icon: '🥐', label: 'Farðu í göngu með stoppi (bakarí, kaffihús, ísbúð…)', target: 1, value: (ws) => ws.filter((w) => w.stop).length, fmt: (v) => nWord(v, "ferð", "ferðir") }) },
   { id: 'sights', make: (r) => { const t = [3, 5, 8][Math.floor(r() * 3)]; return { icon: '📖', label: `Gakktu framhjá ${t} áhugaverðum stöðum`, target: t, value: (ws) => ws.reduce((s, w) => s + (w.sights?.length || 0), 0), fmt: (v) => nWord(v, "staður", "staðir") }; } },
   { id: 'weather', make: () => ({ icon: '🌧️', label: 'Farðu út í roki, rigningu, frosti eða myrkri', target: 1, value: (ws) => ws.filter((w) => toughWeather(w.wx)).length, fmt: (v) => nWord(v, "ferð", "ferðir") }) },
-  { id: 'long', make: (r) => { const t = [5, 7, 10][Math.floor(r() * 3)]; return { icon: '🏃', label: `Farðu ${t} km í einni ferð`, target: t, value: (ws) => Math.max(0, ...ws.map((w) => w.dist / 1000)), fmt: (v) => `${fmt1(v)} km` }; } },
+  { id: 'long', make: (r) => { const t = [5, 7, 10][Math.floor(r() * 3)]; return { icon: '🏃', label: `Farðu ${t} km í einni ferð`, target: t, value: (ws) => Math.max(0, ...ws.map((w) => countedDist(w) / 1000)), fmt: (v) => `${fmt1(v)} km` }; } },
 ];
 /** Einföld slembitala sem er alltaf sú sama fyrir sömu viku (allir fá sömu áskoranir í hverri viku). */
 function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -1220,7 +1239,8 @@ function scoreState() {
   for (const w of state.walks) {
     const p = walkPoints(w, streaks).total; total += p;
     const k = weekOf(w.date); if (!weeks.has(k)) weeks.set(k, { pts: 0, walks: [] });
-    const wk = weeks.get(k); wk.pts += p; wk.walks.push(w);
+    // Áskoranir telja bara ferðir sem gefa stig (ekki „vistað án GPS")
+    const wk = weeks.get(k); wk.pts += p; if (countedDist(w) > 0) wk.walks.push(w);
   }
   // Bónus fyrir kláraðar áskoranir, í öllum vikum sem gengið var
   for (const [k, wk] of weeks) {
@@ -1321,7 +1341,7 @@ function renderLog() {
     const kind = w.source === 'gpx' ? (w.name || 'Innflutt ferð') : w.mode === 'dest' ? 'Á áfangastað' : w.mode === 'free' ? '🚶 Frjáls ganga' : 'Hringur';
     row.querySelector('.t').textContent = d.toLocaleDateString('is-IS', { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + kind;
     const st = walkSteps(w);
-    row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${st ? ` · ${fmtSteps(st)} skref` : ''} · ${Math.round((w.novelty ?? 0) * 100)}% nýtt${toughWeather(w.wx) ? ' · 🌧️' : ''}${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
+    row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${st ? ` · ${fmtSteps(st)} skref` : ''} · ${Math.round((w.novelty ?? 0) * 100)}% nýtt${toughWeather(w.wx) ? ' · 🌧️' : ''}${w.tracked ? ' · GPS' : ''}${w.noPts ? ' · án stiga' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
     row.querySelector('.pill').textContent = `🏅 ${walkPoints(w, logStreaks).total} stig`;
     row.querySelector('.pill').title = `${Math.round((w.novelty ?? 0) * 100)}% nýjar slóðir`;
     // Áhugaverðir staðir sem gengið var framhjá: hægt að lesa aftur eftir ferðina
@@ -1411,26 +1431,32 @@ $('chk-todo').onchange = drawTodo;
  * ========================================================= */
 $('in-gpx').onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = '';
-  let added = 0, skipped = 0;
+  let added = 0, skipped = 0, noTime = 0;
   for (const f of files) {
     try {
       const doc = new DOMParser().parseFromString(await f.text(), 'application/xml');
       const pts = [...doc.getElementsByTagName('trkpt'), ...doc.getElementsByTagName('rtept')];
-      const coords = pts.map((p) => [parseFloat(p.getAttribute('lat')), parseFloat(p.getAttribute('lon'))]).filter((p) => isFinite(p[0]) && isFinite(p[1]));
+      const all = pts.map((p) => ({ c: [parseFloat(p.getAttribute('lat')), parseFloat(p.getAttribute('lon'))], t: Date.parse(p.getElementsByTagName('time')[0]?.textContent || '') }))
+        .filter((x) => isFinite(x.c[0]) && isFinite(x.c[1]));
+      const coords = all.map((x) => x.c);
       if (coords.length < 2) { skipped++; continue; }
-      const times = pts.map((p) => p.getElementsByTagName('time')[0]?.textContent).filter(Boolean);
+      const times = all.map((x) => x.t).filter(isFinite).map((t) => new Date(t).toISOString());
       const dist = GEO.length(coords);
+      // Stig bara ef hver punktur hefur tíma; þá eru kaflar á bíla-hraða ekki taldir með.
+      // Leið teiknuð í tölvu (engir tímar) gefur engin stig.
+      const timed = all.every((x) => isFinite(x.t));
+      const guard = timed ? { ptsDist: Math.round(walkingDist(coords, all.map((x) => x.t))) } : { noPts: true };
       const date = times[0] ? new Date(times[0]).toISOString() : new Date(f.lastModified || Date.now()).toISOString();
       const seconds = times.length > 1 ? Math.round((new Date(times[times.length - 1]) - new Date(times[0])) / 1000) : Math.round(dist / 1000 / 5 * 3600);
       if (state.walks.some((w) => w.date === date && Math.abs(w.dist - dist) < 50)) { skipped++; continue; }
       const name = doc.getElementsByTagName('name')[0]?.textContent?.trim() || f.name.replace(/\.gpx$/i, '');
-      const walk = makeWalk({ coords, dist, seconds, date, tracked: !!times.length, source: 'gpx', name, mode: GEO.dist(coords[0], coords[coords.length - 1]) < 200 ? 'loop' : 'dest' });
-      state.walks.push(walk); visitedCache = null; added++;
+      const walk = makeWalk({ coords, dist, seconds, date, tracked: !!times.length, ...guard, source: 'gpx', name, mode: GEO.dist(coords[0], coords[coords.length - 1]) < 200 ? 'loop' : 'dest' });
+      state.walks.push(walk); visitedCache = null; added++; if (walk.noPts) noTime++;
     } catch { skipped++; }
   }
   state.walks.sort((a, b) => b.date.localeCompare(a.date));
   walksChanged();
-  showMsg(`Las inn ${added} ${added === 1 ? 'ferð' : 'ferðir'}.${skipped ? ` ${skipped} sleppt (tvítekið eða engin leið í skránni).` : ''}`, !added);
+  showMsg(`Las inn ${added} ${added === 1 ? 'ferð' : 'ferðir'}.${skipped ? ` ${skipped} sleppt (tvítekið eða engin leið í skránni).` : ''}${noTime ? ` Engin stig fyrir ${noTime === 1 ? 'eina ferð' : noTime + ' ferðir'}, því tíma vantar í skrána.` : ''}`, !added);
   setTab('log');
 };
 $('chk-all').onchange = drawHistory;
