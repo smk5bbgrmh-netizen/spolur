@@ -1,6 +1,6 @@
 // Einfaldur service worker: geymir appið sjálft svo það opnist hratt og hægt sé að setja það á heimaskjá.
 // Sækir alltaf nýjustu útgáfu af netinu (framhjá geymslu vafrans) og notar geymda afritið bara án nets.
-const CACHE = 'hverfishringur-v22';
+const CACHE = 'hverfishringur-v23';
 const FILES = ['./', 'index.html', 'geo.js', 'services.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'asni.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => {
   self.skipWaiting();

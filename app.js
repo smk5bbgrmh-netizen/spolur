@@ -624,13 +624,15 @@ const SIGHT_NEAR = 70; // metrar frá leiðinni
 const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 /** Finnur Wikipedíugreinar um staði sem leiðin fer framhjá, í röð eftir leiðinni.
  *  Íslenska Wikipedía fyrst; ensk grein er notuð ef engin íslensk er til um staðinn. */
-async function findSights(coords) {
-  const [s, w, n, e] = GEO.bboxOf(coords), pad = 0.001;
+async function findSights(coords, around = null) {
+  // around = [lat, lon]: frjáls ganga, engin leið – leita í kringum staðinn sem notandinn er á
+  const [s, w, n, e] = around ? [around[0] - 0.003, around[1] - 0.006, around[0] + 0.003, around[1] + 0.006] : GEO.bboxOf(coords), pad = around ? 0 : 0.001;
   const box = [s - pad, w - pad * 2, n + pad, e + pad * 2];
   const [isG, enG] = await Promise.all(['is', 'en'].map((l) => wikiGeo(l, box).catch(() => [])));
-  const pts = GEO.resample(coords, 20);
-  const place = (g) => { let d = Infinity, idx = 0; pts.forEach((q, i) => { const x = GEO.dist(q, g.p); if (x < d) { d = x; idx = i; } }); return { ...g, d, along: idx * 20 }; };
-  const near = (list) => list.map(place).filter((g) => g.d <= SIGHT_NEAR);
+  const pts = around ? null : GEO.resample(coords, 20);
+  const place = around ? (g) => ({ ...g, d: GEO.dist(around, g.p), along: null })
+    : (g) => { let d = Infinity, idx = 0; pts.forEach((q, i) => { const x = GEO.dist(q, g.p); if (x < d) { d = x; idx = i; } }); return { ...g, d, along: idx * 20 }; };
+  const near = (list) => list.map(place).filter((g) => g.d <= (around ? 400 : SIGHT_NEAR));
   const isNear = near(isG), enNear = near(enG);
   const out = [];
   const add = (pg, g, lang) => {
@@ -649,7 +651,7 @@ async function findSights(coords) {
     }
   }
   for (const pg of enPages) add(pg, enNear.find((g) => g.id === pg.pageid), 'en');
-  return out.sort((a, b) => a.along - b.along).slice(0, 15);
+  return out.sort((a, b) => (around ? a.d - b.d : a.along - b.along)).slice(0, 15);
 }
 function sightCard(s, open = false) {
   const el = document.createElement('details'); el.className = 'sight'; el.open = open;
@@ -708,9 +710,9 @@ function bell() {
 }
 /** Á göngu: þegar komið er að áhugaverðum stað hringir bjalla og staðurinn birtist. */
 function checkSights(p) {
-  const r = state.route; if (!r?.sights?.length) return;
+  const r = state.track?.free || state.route; if (!r?.sights?.length) return;
   for (const s of r.sights) {
-    if (s.passed || GEO.dist(p, s.p) > Math.max(50, s.d + 35)) continue;
+    if (s.passed || GEO.dist(p, s.p) > Math.max(50, (s.trig ?? s.d) + 35)) continue;
     s.passed = true;
     if ($('chk-bell').checked) bell();
     const box = $('sight-now'); box.textContent = '';
@@ -967,20 +969,25 @@ function showNext(p) {
  * Skráning á göngu (GPS)
  * ========================================================= */
 let wakeLock = null;
-$('btn-start').onclick = async () => {
+/** Byrjar GPS-skráningu. r = leiðin sem á að ganga, eða null fyrir frjálsa göngu (engin leið, bara stig). */
+async function beginTrack(r) {
   if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
-  const r = state.route; if (!r) return;
   // Raddleiðsögn og hljóð þurfa að byrja beint úr smellinum (iOS krefst þess)
   unlockAudio();
-  for (const s of r.sights || []) s.passed = false;
+  for (const s of r?.sights || []) s.passed = false;
   $('sight-now').hidden = true;
-  if (r.steps?.length) startNav(r); else { state.nav = null; speak('Góða ferð'); }
-  state.track = { coords: [], startedAt: Date.now(), wx: weatherNow(), watch: null, timer: null, line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
+  const free = r ? null : { sights: [], titles: new Set(), lookedAt: null, looking: false };
+  if (r?.steps?.length) startNav(r); else { state.nav = null; speak(free ? 'Góða ferð. Ég skrái gönguna og tel stigin.' : 'Góða ferð'); }
+  state.track = { coords: [], startedAt: Date.now(), wx: weatherNow(), watch: null, timer: null, free, kmSaid: 0, onNew: null, ptsAt: 0,
+    line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
+  let first = true;
   state.track.watch = navigator.geolocation.watchPosition((pos) => {
     if (!state.track || pos.coords.accuracy > 40) return; // hunsa ónákvæmar mælingar
     const p = [pos.coords.latitude, pos.coords.longitude], c = state.track.coords;
     layers.me.clearLayers(); L.marker(p, { icon: dot(css('--walked'), 14) }).addTo(layers.me);
+    if (free && first) { first = false; map.setView(p, 16); }
     onNavPosition(p);
+    if (free) freeWalkPosition(p);
     checkSights(p);
     if (c.length && GEO.dist(c[c.length - 1], p) < 5) return;
     c.push(p); state.track.line.addLatLng(p);
@@ -988,18 +995,58 @@ $('btn-start').onclick = async () => {
   state.track.timer = setInterval(updateTrack, 1000);
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
   $('result').hidden = true; $('tracking').hidden = false;
+  $('t-pts-wrap').hidden = false; $('t-pts').textContent = '0';
+  $('free-hint').hidden = !free;
+  $('view-plan').classList.toggle('free-walk', !!free);
+  if (free) { $('free-hint').textContent = 'Gakktu hvert sem þú vilt. Götur sem þú hefur aldrei gengið gefa tvöföld stig.'; document.querySelector('.sheet').scrollTop = 0; }
   showMsg('Góða ferð! Haltu appinu opnu meðan þú gengur.');
   // Deildar leiðir hafa engar beygjuleiðbeiningar; sækja þær eftir á
-  if (!r.steps?.length) {
+  if (r && !r.steps?.length) {
     try { const rr = await osrmRoute([r.coords[0], ...viaPoints(r.coords, 12), r.coords[r.coords.length - 1]]); r.steps = rr.steps; if (state.track) startNav(r); } catch {}
   }
-};
+}
+$('btn-start').onclick = () => { if (state.route) beginTrack(state.route); };
+$('btn-free').onclick = () => beginTrack(null);
+
+/** Frjáls ganga: segir frá nýjum götum og sækir áhugaverða staði í kring jafnóðum. */
+function freeWalkPosition(p) {
+  const t = state.track, f = t.free;
+  // Ný gata? (reitur sem notandinn hefur aldrei gengið um)
+  const isNew = !visited().has(GEO.cellKey(p));
+  if (isNew !== t.onNew) {
+    if (isNew && t.onNew === false) { $('free-hint').textContent = '✨ Ný gata! Hér færðu tvöföld stig.'; speak('Ný gata. Tvöföld stig.'); }
+    else if (isNew) $('free-hint').textContent = '✨ Þú ert á nýjum slóðum – tvöföld stig.';
+    else $('free-hint').textContent = 'Þú hefur gengið hér áður. Finndu götu sem þú þekkir ekki til að fá tvöföld stig.';
+    t.onNew = isNew;
+  }
+  // Áhugaverðir staðir í kring: leita aftur þegar komið er 300 m frá síðustu leit
+  if (!f.looking && (!f.lookedAt || GEO.dist(f.lookedAt, p) > 300)) {
+    f.looking = true; f.lookedAt = p;
+    findSights(null, p).then((list) => {
+      for (const s of list) {
+        if (f.titles.has(s.title)) continue;
+        f.titles.add(s.title); f.sights.push({ ...s, trig: 15 });
+        L.marker(s.p, { icon: emojiIcon('📖'), title: s.title }).bindPopup(`📖 ${s.title}`).addTo(layers.track);
+      }
+    }).catch(() => {}).finally(() => { f.looking = false; });
+  }
+}
+/** Stig sem gangan gæfi ef henni lyki núna. */
+function livePoints(t) {
+  const pts = GEO.resample(t.coords, 20), v = visited();
+  let fresh = 0; for (const q of pts) if (!v.has(GEO.cellKey(q))) fresh++;
+  return walkPoints({ dist: GEO.length(t.coords), novelty: fresh / Math.max(1, pts.length), date: new Date(t.startedAt).toISOString(), wx: t.wx }).total;
+}
 function updateTrack() {
   const t = state.track; if (!t) return;
   const sec = Math.floor((Date.now() - t.startedAt) / 1000), d = GEO.length(t.coords);
   $('t-km').textContent = (d / 1000).toFixed(2).replace('.', ',');
   $('t-time').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   $('t-pace').textContent = sec > 30 ? fmt1(d / 1000 / (sec / 3600)) : '–';
+  if (t.coords.length > 1 && t.coords.length !== t.ptsAt) { t.ptsAt = t.coords.length; t.pts = livePoints(t); $('t-pts').textContent = fmtInt(t.pts); }
+  // Hver heill kílómetri: segja frá stigunum (hvatning)
+  const km = Math.floor(d / 1000);
+  if (km > t.kmSaid) { t.kmSaid = km; speak(`${km} ${km % 10 === 1 && km % 100 !== 11 ? 'kílómetri' : 'kílómetrar'}. Þú ert með ${fmtInt(t.pts || 0)} stig.`); }
 }
 function stopTrack() {
   const t = state.track; if (!t) return null;
@@ -1008,15 +1055,17 @@ function stopTrack() {
   try { speechSynthesis.cancel(); } catch {}
   layers.track.clearLayers(); layers.me.clearLayers();
   state.track = null; state.nav = null; $('tracking').hidden = true; $('nav-next').hidden = true; $('sight-now').hidden = true;
+  $('view-plan').classList.remove('free-walk');
   return t;
 }
 $('btn-cancel').onclick = () => { stopTrack(); $('result').hidden = !state.route; showMsg(''); };
 $('btn-finish').onclick = () => {
   const t = stopTrack();
-  if (!t || t.coords.length < 2) { $('result').hidden = !state.route; return showMsg('Of fáir GPS punktar til að vista. Þú getur notað „Ég gekk þessa leið" í staðinn.', true); }
+  if (!t || t.coords.length < 2) { $('result').hidden = !state.route; return showMsg(t?.free ? 'Of fáir GPS punktar til að vista. Gakktu aðeins lengra næst.' : 'Of fáir GPS punktar til að vista. Þú getur notað „Ég gekk þessa leið" í staðinn.', true); }
   // Vista staðina sem gengið var framhjá (eða sem eru nálægt GPS-ferlinum)
-  const passed = (state.route?.sights || []).filter((s) => s.passed || t.coords.some((c) => GEO.dist(c, s.p) < 60));
-  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), favId: state.route?.favId, sights: sightsForWalk(passed), wx: t.wx, stop: state.route?.stop?.name || undefined });
+  const r = t.free ? null : state.route;
+  const passed = ((t.free || r)?.sights || []).filter((s) => s.passed || t.coords.some((c) => GEO.dist(c, s.p) < 60));
+  addWalk({ coords: t.coords, dist: GEO.length(t.coords), seconds: Math.round((Date.now() - t.startedAt) / 1000), tracked: true, date: new Date(t.startedAt).toISOString(), ...(t.free ? { mode: 'free' } : {}), favId: r?.favId, sights: sightsForWalk(passed), wx: t.wx, stop: r?.stop?.name || undefined });
 };
 $('btn-markdone').onclick = () => {
   if (!state.route) return;
@@ -1269,7 +1318,7 @@ function renderLog() {
   for (const w of state.walks) {
     const d = new Date(w.date), row = document.createElement('div'); row.className = 'walk';
     row.innerHTML = '<div class="info"><div class="t"></div><div class="m"></div></div><div class="act"><span class="pill"></span><button class="icon-btn" data-a="fav" title="Setja í uppáhald">☆</button><button class="icon-btn" data-a="gpx" title="Sækja sem GPX">GPX</button><button class="icon-btn" data-a="del" title="Eyða ferð">✕</button></div>';
-    const kind = w.source === 'gpx' ? (w.name || 'Innflutt ferð') : w.mode === 'dest' ? 'Á áfangastað' : 'Hringur';
+    const kind = w.source === 'gpx' ? (w.name || 'Innflutt ferð') : w.mode === 'dest' ? 'Á áfangastað' : w.mode === 'free' ? '🚶 Frjáls ganga' : 'Hringur';
     row.querySelector('.t').textContent = d.toLocaleDateString('is-IS', { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + kind;
     const st = walkSteps(w);
     row.querySelector('.m').textContent = `${fmtKm(w.dist)} km · ${Math.round(w.seconds / 60)} mín${st ? ` · ${fmtSteps(st)} skref` : ''} · ${Math.round((w.novelty ?? 0) * 100)}% nýtt${toughWeather(w.wx) ? ' · 🌧️' : ''}${w.tracked ? ' · GPS' : ''}${w.source === 'gpx' ? ' · GPX' : ''}`;
@@ -1293,7 +1342,9 @@ function renderLog() {
     if (w.favId && state.favs.some((f) => f.id === w.favId)) { favBtn.textContent = '★'; favBtn.title = 'Í uppáhaldi'; }
     favBtn.onclick = () => {
       if (w.favId && state.favs.some((f) => f.id === w.favId)) return showMsg('Þessi leið er þegar í uppáhaldi.');
-      const fav = addFav(w.coords, w.dist, w.mode, w.name);
+      // Frjáls ganga verður að hring ef hún endaði nálægt upphafinu, annars leið á áfangastað
+      const favMode = w.mode === 'free' ? (GEO.dist(w.coords[0], w.coords[w.coords.length - 1]) < 150 ? 'loop' : 'dest') : w.mode;
+      const fav = addFav(w.coords, w.dist, favMode, w.name);
       w.favId = fav.id; saveWalks(); renderLog(); showMsg(`„${fav.name}" er komin í uppáhaldsleiðir á flipanum Ný leið.`);
     };
     row.querySelector('[data-a=gpx]').onclick = () => downloadText(toGpx(w.coords, `Spölur ${d.toLocaleDateString('is-IS')}`), `ferd-${w.date.slice(0, 10)}.gpx`, 'application/gpx+xml');

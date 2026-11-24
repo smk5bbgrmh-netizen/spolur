@@ -90,6 +90,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .weather{display:flex;gap:10px;align-items:center;font-size:14px;padding:9px 11px;border-radius:10px;background:var(--bg);flex-wrap:wrap}
 .weather b{font:700 18px var(--font-display);font-variant-numeric:tabular-nums}
 .weather.alert{background:var(--warn-bg);color:var(--warn)}
+.free-card{display:flex;flex-direction:column;gap:4px}
+.free-card .small{margin:0}
+/* Á frjálsri göngu er leiðarformið falið svo bara skráningin sjáist */
+#view-plan.free-walk > :not(#tracking):not(#msg){display:none !important}
 .tracking{border:2px solid var(--route);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
 .nav-next{font:600 17px/1.3 var(--font-display);padding:10px 12px;border-radius:10px;background:var(--accent);color:var(--accent-fg)}
 .nav-next small{display:block;font:500 13px var(--font-body);opacity:.85}
@@ -195,6 +199,11 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
   <div id="view-plan" class="view">
     <div id="shared-banner" class="msg" hidden></div>
     <div id="weather" class="weather" hidden></div>
+
+    <div class="free-card">
+      <button class="btn sec" id="btn-free">🚶 Frjáls ganga – bara safna stigum</button>
+      <p class="small">Engin leið, gakktu bara hvert sem þú vilt. Appið skráir gönguna með GPS og gefur stig. Götur sem þú hefur aldrei gengið gefa tvöföld stig.</p>
+    </div>
 
     <div id="fav-wrap" hidden>
       <label class="lbl">⭐ Uppáhaldsleiðir</label>
@@ -322,7 +331,9 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
         <div class="stat"><b id="t-km">0,00</b><span>km gengnir</span></div>
         <div class="stat"><b id="t-time">0:00</b><span>tími</span></div>
         <div class="stat"><b id="t-pace">–</b><span>km/klst</span></div>
+        <div class="stat" id="t-pts-wrap"><b id="t-pts">0</b><span>🏅 stig</span></div>
       </div>
+      <div id="free-hint" class="msg" role="status" hidden></div>
       <div id="sight-now" class="sights" hidden></div>
       <label class="check"><input type="checkbox" id="chk-voice" checked> Raddleiðsögn</label>
       <label class="check"><input type="checkbox" id="chk-bell" checked> 🔔 Bjalla þegar ég geng framhjá áhugaverðum stað</label>
