@@ -1758,6 +1758,15 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
 }
 for (const id of Object.keys(GOAL_FIELDS)) $(id).addEventListener('input', () => { state.goalSrc = id; });
 for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref', 'in-stop', 'stop-input']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
+// Sýnir hraðann undir valinu (textinn í reitnum styttist á litlum skjám)
+function showPaceInfo() {
+  const kmh = parseFloat($('in-pace').value), perKm = 60 / kmh;
+  const mm = Math.floor(perKm), ss = Math.round((perKm - mm) * 60);
+  $('pace-info').textContent = `${String(kmh).replace('.', ',')} km/klst · ${mm}:${String(ss).padStart(2, '0')} mín/km`;
+}
+$('in-pace').addEventListener('change', showPaceInfo);
+$('in-pace').addEventListener('input', showPaceInfo);
+showPaceInfo();
 $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-stop').value !== 'addr'; if (!$('stop-input').hidden) $('stop-input').focus(); });
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
 try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
