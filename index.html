@@ -54,7 +54,12 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .btn.sm{padding:8px 10px;font-size:13px}
 .btn:disabled{opacity:.5;cursor:default}
 .small{font-size:13px;color:var(--muted);margin:0}
-.help{font-size:13px;line-height:1.35;color:var(--muted);margin:-2px 0 7px}
+/* Leiðbeiningar: blaðra sem birtist fyrir ofan liðinn þegar fingur eða mús er yfir honum */
+:has(> .help){position:relative}
+.help{display:none;position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:1000;margin:0;padding:9px 11px;border-radius:10px;background:var(--fg);color:var(--bg);font-size:13px;line-height:1.35;box-shadow:0 4px 14px rgba(0,0,0,.25);pointer-events:none}
+.help::after{content:"";position:absolute;left:18px;top:100%;border:7px solid transparent;border-top-color:var(--fg)}
+:hover > .help,:focus-within > .help{display:block}
+.checks{display:flex;flex-direction:column;gap:8px}
 .lbl-row{display:flex;align-items:center;gap:6px;margin-bottom:5px}
 .lbl-row .lbl{margin-bottom:0}
 .info-btn{border:0;background:none;padding:0 2px;font-size:16px;line-height:1;color:var(--accent-ink);cursor:pointer}
@@ -247,14 +252,14 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div id="dest-input-choices" class="choices" role="listbox" aria-label="Veldu heimilisfang" hidden></div>
     </div>
 
-    <p class="help"><b>Hve langa göngu viltu?</b> Fylltu bara inn einn reit: kílómetra, mínútur eða skref. Hinir reiknast sjálfkrafa.</p>
     <div class="row">
+      <p class="help"><b>Hve langa göngu viltu?</b> Fylltu bara inn einn reit: kílómetra, mínútur eða skref. Hinir reiknast sjálfkrafa.</p>
       <div><label class="lbl" for="in-km">Vegalengd (km)</label><input id="in-km" type="number" inputmode="decimal" min="0.5" step="0.5" placeholder="t.d. 5"></div>
       <div><label class="lbl" for="in-min">Tími (mín)</label><input id="in-min" type="number" inputmode="numeric" min="5" step="5" placeholder="t.d. 45"></div>
       <div><label class="lbl" for="in-steps">Skref</label><input id="in-steps" type="number" inputmode="numeric" min="500" step="500" placeholder="t.d. 8000"></div>
     </div>
-    <p class="help"><b>Hæð og hraði</b> hjálpa appinu að áætla skrefin og hve langt þú kemst á tilteknum tíma. Hæðin má vera tóm.</p>
     <div class="row">
+      <p class="help"><b>Hæð og hraði</b> hjálpa appinu að áætla skrefin og hve langt þú kemst á tilteknum tíma. Hæðin má vera tóm.</p>
       <div><div class="lbl-row"><label class="lbl" for="in-height">Hæð þín (cm)</label><button type="button" class="info-btn" id="btn-height-info" aria-expanded="false" aria-controls="height-info" aria-label="Af hverju biðjum við um hæðina?">ⓘ</button></div><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
       <div><label class="lbl" for="in-pace">Hraði</label>
         <select id="in-pace">
@@ -299,13 +304,12 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div id="stop-input-choices" class="choices" role="listbox" aria-label="Veldu heimilisfang" hidden></div>
     </div>
 
-    <div>
-      <label class="lbl">Fleiri óskir</label>
+    <div class="checks">
       <p class="help">Hakaðu við það sem á við.</p>
+      <label class="check"><input type="checkbox" id="chk-stroller"> Barnavagn eða hjólastóll (forðast tröppur og möl)</label>
+      <label class="check"><input type="checkbox" id="chk-explore" checked> Taktu mig þangað sem ég hef ekki verið</label>
+      <label class="check"><input type="checkbox" id="chk-new" checked> Forðast götur sem ég hef þegar gengið</label>
     </div>
-    <label class="check"><input type="checkbox" id="chk-stroller"> Barnavagn eða hjólastóll (forðast tröppur og möl)</label>
-    <label class="check"><input type="checkbox" id="chk-explore" checked> Taktu mig þangað sem ég hef ekki verið</label>
-    <label class="check"><input type="checkbox" id="chk-new" checked> Forðast götur sem ég hef þegar gengið</label>
 
     <button class="btn" id="btn-gen">Búa til leið</button>
     <div id="msg" class="msg" hidden></div>
