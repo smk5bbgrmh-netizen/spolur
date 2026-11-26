@@ -2,7 +2,7 @@
 
 Vefapp (PWA) sem býr til göngu- og hlaupaleiðir og hjálpar þér að kanna hverfið þitt.
 
-Appið hét áður Hverfishringur. Vefslóðin og geymslunöfnin í símanum halda gamla nafninu svo gögn notenda glatist ekki.
+Appið hét áður Hverfishringur. Vefslóðin er https://smk5bbgrmh-netizen.github.io/spolur/ og geymslunöfnin í símanum halda gamla nafninu svo gögn notenda glatist ekki.
 
 ## Hvað appið gerir
 **Ný leið**
