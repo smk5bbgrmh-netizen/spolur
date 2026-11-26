@@ -54,6 +54,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .btn.sm{padding:8px 10px;font-size:13px}
 .btn:disabled{opacity:.5;cursor:default}
 .small{font-size:13px;color:var(--muted);margin:0}
+.help{font-size:13px;line-height:1.35;color:var(--muted);margin:-2px 0 7px}
 .lbl-row{display:flex;align-items:center;gap:6px;margin-bottom:5px}
 .lbl-row .lbl{margin-bottom:0}
 .info-btn{border:0;background:none;padding:0 2px;font-size:16px;line-height:1;color:var(--accent-ink);cursor:pointer}
@@ -221,6 +222,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
     <div>
       <label class="lbl" for="start-input">Upphafsstaður</label>
+      <p class="help">Þar sem þú ætlar að byrja að ganga. Skrifaðu heimilisfang, ýttu á 📍 Hér eða smelltu á kortið.</p>
       <div class="inline">
         <input id="start-input" placeholder="Heimilisfang eða smelltu á kortið" autocomplete="street-address">
         <button class="btn sec" id="btn-gps" title="Nota staðsetningu mína">📍 Hér</button>
@@ -231,6 +233,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
     <div>
       <label class="lbl">Tegund leiðar</label>
+      <p class="help">Hringur endar þar sem þú byrjaðir. Veldu „Enda annars staðar“ ef þú vilt enda á öðrum stað, t.d. í vinnunni.</p>
       <div class="seg" id="seg-mode">
         <button aria-pressed="true" data-mode="loop">Hringur heim</button>
         <button aria-pressed="false" data-mode="dest">Enda annars staðar</button>
@@ -239,15 +242,18 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
     <div id="dest-wrap" hidden>
       <label class="lbl" for="dest-input">Endastöð</label>
+      <p class="help">Þar sem gangan á að enda.</p>
       <input id="dest-input" placeholder="T.d. Laugavegur 20, Reykjavík">
       <div id="dest-input-choices" class="choices" role="listbox" aria-label="Veldu heimilisfang" hidden></div>
     </div>
 
+    <p class="help"><b>Hve langa göngu viltu?</b> Fylltu bara inn einn reit: kílómetra, mínútur eða skref. Hinir reiknast sjálfkrafa.</p>
     <div class="row">
       <div><label class="lbl" for="in-km">Vegalengd (km)</label><input id="in-km" type="number" inputmode="decimal" min="0.5" step="0.5" placeholder="t.d. 5"></div>
       <div><label class="lbl" for="in-min">Tími (mín)</label><input id="in-min" type="number" inputmode="numeric" min="5" step="5" placeholder="t.d. 45"></div>
       <div><label class="lbl" for="in-steps">Skref</label><input id="in-steps" type="number" inputmode="numeric" min="500" step="500" placeholder="t.d. 8000"></div>
     </div>
+    <p class="help"><b>Hæð og hraði</b> hjálpa appinu að áætla skrefin og hve langt þú kemst á tilteknum tíma. Hæðin má vera tóm.</p>
     <div class="row">
       <div><div class="lbl-row"><label class="lbl" for="in-height">Hæð þín (cm)</label><button type="button" class="info-btn" id="btn-height-info" aria-expanded="false" aria-controls="height-info" aria-label="Af hverju biðjum við um hæðina?">ⓘ</button></div><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
       <div><label class="lbl" for="in-pace">Hraði</label>
@@ -262,10 +268,11 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <b>Af hverju hæðin?</b> Skrefalengd fer eftir hæð. Í göngu er hvert skref um 41% af hæðinni, lengra í skokki og hlaupi. Með hæðinni getur appið áætlað hve mörg skref leiðin er og breytt skrefum í kílómetra. Ef þú setur ekki inn hæð virkar allt annað, en skrefin sjást ekki.
       <br><b>Hvert fer hæðin?</b> Hvergi. Hún er bara geymd í símanum þínum og er ekki send neitt.
     </div>
-    <p class="small" id="target-hint" style="margin-top:-6px">Fylltu inn vegalengd, tíma eða skref – hitt reiknast sjálfkrafa.</p>
+    <p class="small" id="target-hint" style="margin-top:-6px"></p>
 
     <div>
       <label class="lbl" for="in-pref">Hvernig leið?</label>
+      <p class="help">Hvers konar umhverfi viltu helst ganga um?</p>
       <select id="in-pref">
         <option value="">Engin sérstök ósk</option>
         <option value="sea">Sem mest við sjóinn eða vatn</option>
@@ -279,6 +286,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
     <div>
       <label class="lbl" for="in-stop">Stopp á leiðinni</label>
+      <p class="help">Viltu koma við einhvers staðar á leiðinni, t.d. í bakaríi eða sundi?</p>
       <select id="in-stop">
         <option value="">Ekkert stopp</option>
         <option value="bakery">🥐 Bakarí</option>
@@ -291,6 +299,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <div id="stop-input-choices" class="choices" role="listbox" aria-label="Veldu heimilisfang" hidden></div>
     </div>
 
+    <div>
+      <label class="lbl">Fleiri óskir</label>
+      <p class="help">Hakaðu við það sem á við.</p>
+    </div>
     <label class="check"><input type="checkbox" id="chk-stroller"> Barnavagn eða hjólastóll (forðast tröppur og möl)</label>
     <label class="check"><input type="checkbox" id="chk-explore" checked> Taktu mig þangað sem ég hef ekki verið</label>
     <label class="check"><input type="checkbox" id="chk-new" checked> Forðast götur sem ég hef þegar gengið</label>

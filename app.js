@@ -530,14 +530,14 @@ function updateHint() {
   syncGoalFields();
   const src = goalSource(), stride = strideM();
   const from = { 'in-km': 'vegalengdina', 'in-min': 'tímann', 'in-steps': 'skrefin' }[src];
-  let t = 'Fylltu inn vegalengd, tíma eða skref – hitt reiknast sjálfkrafa.';
+  let t = '';
   if (stepsNeedHeight()) t = 'Settu inn hæð þína (cm) svo appið geti áætlað hve langt skrefin ná.';
   else if (src) {
     t = `Leiðin miðast við ${from}; hitt er áætlað út frá völdum hraða${stride ? ' og hæð' : ''}.`;
     if (src === 'in-min') t += ' Leiðin verður ekki lengri en tíminn leyfir.';
     if (!stride) t += ' Settu inn hæð til að sjá áætluð skref.';
   }
-  $('target-hint').textContent = t;
+  $('target-hint').textContent = t; $('target-hint').hidden = !t;
 }
 
 async function generate() {
