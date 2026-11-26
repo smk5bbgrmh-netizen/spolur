@@ -98,6 +98,11 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .free-card .small{margin:0}
 /* Á frjálsri göngu er leiðarformið falið svo bara skráningin sjáist */
 #view-plan.free-walk > :not(#tracking):not(#msg){display:none !important}
+.summary{border:2px solid var(--accent);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--surface)}
+.summary[hidden]{display:none}
+#sum-stats{grid-template-columns:1fr 1fr}
+.sum-head{display:flex;justify-content:space-between;align-items:center}
+.sum-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:14px}
 .tracking{border:2px solid var(--route);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
 .nav-next{font:600 17px/1.3 var(--font-display);padding:10px 12px;border-radius:10px;background:var(--accent);color:var(--accent-fg)}
 .nav-next small{display:block;font:500 13px var(--font-body);opacity:.85}
@@ -292,6 +297,14 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
     <button class="btn" id="btn-gen">Búa til leið</button>
     <div id="msg" class="msg" hidden></div>
+
+    <section id="summary" class="summary" hidden aria-labelledby="sum-h">
+      <div class="sum-head"><h2 id="sum-h">🎉 Vel gert!</h2><button type="button" class="icon-btn" id="sum-close" aria-label="Loka samantekt">✕</button></div>
+      <small id="sum-date" class="small"></small>
+      <div class="stats" id="sum-stats"></div>
+      <ul id="sum-list" class="sum-list"></ul>
+      <button type="button" class="btn sec" id="sum-share">📤 Deila sem mynd</button>
+    </section>
 
     <div id="result" class="view" hidden>
       <div id="alts" class="alts" hidden></div>

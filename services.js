@@ -353,14 +353,15 @@ const AREA = {
   },
 
   /** Hversu stór hluti hverrar götu hefur verið genginn. */
-  coverage(visited, box) {
+  /** mark=false: bara telja, án þess að breyta merkingunni sem kortið notar (s.explored). */
+  coverage(visited, box, mark = true) {
     let total = 0, done = 0; const byName = new Map(); const unexplored = [];
     for (const s of this.streets.values()) {
       if (box) { const p = s.coords[0]; if (p[0] < box[0] || p[0] > box[2] || p[1] < box[1] || p[1] > box[3]) continue; }
       let hit = 0; for (const k of s.cells) if (visited.has(k)) hit++;
-      const f = s.cells.size ? hit / s.cells.size : 0;
-      s.explored = f >= 0.5;
-      total += s.len; if (s.explored) done += s.len; else unexplored.push(s);
+      const f = s.cells.size ? hit / s.cells.size : 0, explored = f >= 0.5;
+      if (mark) s.explored = explored;
+      total += s.len; if (explored) done += s.len; else unexplored.push(s);
       if (s.name) { const n = byName.get(s.name) || { len: 0, done: 0 }; n.len += s.len; n.done += s.len * f; byName.set(s.name, n); }
     }
     const names = [...byName.entries()].map(([name, v]) => ({ name, f: v.done / v.len }));

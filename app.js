@@ -33,7 +33,13 @@ function visited() {
   if (!visitedCache) { visitedCache = new Set(); for (const w of state.walks) for (const k of GEO.cellsOf(w.coords)) visitedCache.add(k); }
   return visitedCache;
 }
-const walksChanged = () => { visitedCache = null; saveWalks(); drawHistory(); renderLog(); renderDash(); renderFavs(); if (state.tab === 'area') renderArea(); };
+/** Sama og visited(), en bara ferðir sem gefa stig (GPS-skráðar). Notað fyrir áfanga. */
+let visitedPtsCache = null;
+function visitedPts() {
+  if (!visitedPtsCache) { visitedPtsCache = new Set(); for (const w of state.walks) if (countedDist(w) > 0) for (const k of GEO.cellsOf(w.coords)) visitedPtsCache.add(k); }
+  return visitedPtsCache;
+}
+const walksChanged = () => { visitedCache = null; visitedPtsCache = null; updateMyPace(); saveWalks(); drawHistory(); renderLog(); renderDash(); renderFavs(); if (state.tab === 'area') renderArea(); };
 
 /* =========================================================
  * Kort
@@ -74,7 +80,7 @@ function setBusy(b, label = 'Reikna…') {
   $('btn-gen').textContent = b ? label : 'Búa til leið';
 }
 function resetRoute() {
-  state.route = null; state.alts = null; layers.route.clearLayers(); layers.poi.clearLayers(); $('result').hidden = true;
+  state.route = null; state.alts = null; layers.route.clearLayers(); layers.poi.clearLayers(); $('result').hidden = true; $('summary').hidden = true;
 }
 function forgetShown() { state.shown = []; }
 
@@ -474,12 +480,7 @@ function cost(r, o) {
 const num = (id) => parseFloat(String($(id).value).replace(',', '.'));
 /** Skrefalengd sem hlutfall af hæð, eftir hraða. Algeng þumalputtaregla í göngu er ~41% af hæð;
  *  skrefin lengjast þegar skokkað er eða hlaupið. Þetta er áætlun, ekki nákvæm mæling. */
-const STRIDE = { '4.5': 0.40, '5.5': 0.415, '8': 0.55, '10': 0.65 };
-function strideM() {
-  const h = num('in-height');
-  if (!(h >= 100 && h <= 230)) return 0;
-  return (h / 100) * (STRIDE[$('in-pace').value] || 0.415);
-}
+function strideM() { return strideFor(num('in-pace') || 5.5); }
 /** Skrefalengd fyrir ferð á tilteknum hraða (km/klst), t.d. vistaða ferð. */
 function strideFor(kmh) {
   const h = num('in-height');
@@ -1186,8 +1187,11 @@ function makeWalk(w) {
   for (const p of pts) if (!v.has(GEO.cellKey(p))) fresh++;
   return { id: w.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mode: w.mode || state.mode, source: w.source || 'app', name: w.name || '', ...w, coords, novelty: fresh / Math.max(1, pts.length) };
 }
+/** Nöfn gatna sem teljast gengnar (helmingur eða meira), bara út frá GPS-skráðum ferðum. */
+const streetNamesDone = () => (AREA.streets.size ? new Set(AREA.coverage(visitedPts(), null, false).names.filter((n) => n.f >= 0.5).map((n) => n.name)) : null);
 function addWalk(w) {
   const before = badgeState(), scoreBefore = scoreState();
+  const namesBefore = w.tracked ? streetNamesDone() : null;
   const walk = makeWalk(w);
   state.walks.unshift(walk);
   state.walks.sort((a, b) => b.date.localeCompare(a.date));
@@ -1203,7 +1207,12 @@ function addWalk(w) {
   const levelUp = scoreAfter.title.i > scoreBefore.title.i;
   const fast = walk.dist - countedDist(walk);
   if (walk.noPts) return showMsg(`Vistað í söguna: ${fmtKm(walk.dist)} km. Engin stig, því gangan var ekki skráð með GPS. Ýttu á „Byrja að ganga" næst til að fá stig.`);
-  showMsg(`Vistað: ${fmtKm(walk.dist)} km, þar af ${Math.round(walk.novelty * 100)}% nýjar slóðir. ` +
+  if (walk.tracked) {
+    const namesAfter = namesBefore && streetNamesDone();
+    const newStreets = namesAfter ? [...namesAfter].filter((n) => !namesBefore.has(n)) : [];
+    showMsg('');
+    showSummary(walk, { p, extra, fast, doneNow, levelUp, title: scoreAfter.title, gained, newStreets });
+  } else showMsg(`Vistað: ${fmtKm(walk.dist)} km, þar af ${Math.round(walk.novelty * 100)}% nýjar slóðir. ` +
     `🏅 +${p.total} stig${extra.length ? ` (${extra.join(', ')})` : ''}.` +
     (fast > 100 ? ` ${fmtKm(fast)} km voru farnir hraðar en 20 km/klst og gefa ekki stig.` : '') +
     (doneNow.length ? ` Áskorun kláruð: ${doneNow.map((c) => c.icon + ' ' + c.label).join(', ')} (+${CHALLENGE_BONUS * doneNow.length} stig)!` : '') +
@@ -1215,32 +1224,117 @@ function addWalk(w) {
 }
 
 /* =========================================================
+ * Samantekt eftir göngu (og mynd til að deila, ef vill)
+ * ========================================================= */
+function fmtDuration(sec) {
+  const m = Math.round(sec / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} klst ${m % 60} mín` : `${m} mín`;
+}
+let lastSummary = null;
+function summaryLines(walk, s) {
+  const out = [];
+  out.push(`🏅 +${fmtInt(s.p.total)} stig${s.extra.length ? ` (${s.extra.join(', ')})` : ''}`);
+  if (s.newStreets.length) out.push(`🆕 ${s.newStreets.length === 1 ? 'Ný gata' : `${s.newStreets.length} nýjar götur`}: ${s.newStreets.slice(0, 5).join(', ')}${s.newStreets.length > 5 ? '…' : ''}`);
+  if (walk.sights?.length) out.push(`📖 Gekkst framhjá ${nWord(walk.sights.length, 'áhugaverðum stað', 'áhugaverðum stöðum')}`);
+  if (walk.stop) out.push(`☕ Stopp: ${walk.stop}`);
+  if (s.doneNow.length) out.push(`✅ Áskorun kláruð: ${s.doneNow.map((c) => c.label).join(', ')} (+${CHALLENGE_BONUS * s.doneNow.length} stig)`);
+  if (s.levelUp) out.push(`⭐ Nýr titill: ${s.title.cur[1]} ${s.title.cur[2]}`);
+  for (const b of s.gained) out.push(`${b.icon} Nýr áfangi: ${b.name}`);
+  if (s.fast > 100) out.push(`🚗 ${fmtKm(s.fast)} km voru farnir hraðar en 20 km/klst og gefa ekki stig`);
+  return out;
+}
+function showSummary(walk, s) {
+  lastSummary = { walk, s };
+  const kmh = walk.seconds > 0 ? (walk.dist / 1000) / (walk.seconds / 3600) : 0;
+  $('sum-date').textContent = new Date(walk.date).toLocaleString('is-IS', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const stats = [[fmtKm(walk.dist), 'km'], [fmtDuration(walk.seconds), 'tími'], [kmh ? fmt1(kmh) : '–', 'km/klst'], [`${Math.round(walk.novelty * 100)}%`, 'nýjar slóðir']];
+  const box = $('sum-stats'); box.textContent = '';
+  for (const [v, l] of stats) { const d = document.createElement('div'); d.className = 'stat'; d.innerHTML = '<b></b><span></span>'; d.querySelector('b').textContent = v; d.querySelector('span').textContent = l; box.appendChild(d); }
+  const ul = $('sum-list'); ul.textContent = '';
+  for (const t of summaryLines(walk, s)) { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }
+  $('summary').hidden = false;
+  setTimeout(() => $('summary').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+}
+$('sum-close').onclick = () => { $('summary').hidden = true; };
+/** Teiknar samantektina sem mynd (1080×1350) með leiðinni. */
+function summaryImage(walk, s) {
+  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), F = 'Inter, system-ui, sans-serif', D = '"Space Grotesk", Inter, system-ui, sans-serif';
+  g.fillStyle = '#16130e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#ffc861'; g.font = `700 44px ${D}`; g.fillText('Spölur', 60, 95);
+  g.fillStyle = '#ab9f8b'; g.font = `400 30px ${F}`; g.fillText(new Date(walk.date).toLocaleDateString('is-IS', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), 60, 145);
+  // Leiðin
+  const box = { x: 60, y: 190, w: W - 120, h: 620 };
+  g.fillStyle = '#201b14'; g.beginPath(); g.roundRect?.(box.x, box.y, box.w, box.h, 28); g.fill();
+  const pts = walk.coords; if (pts.length > 1) {
+    const k = Math.cos(pts[0][0] * Math.PI / 180), xs = pts.map((p) => p[1] * k), ys = pts.map((p) => -p[0]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const pad = 60, sc = Math.min((box.w - 2 * pad) / ((x1 - x0) || 1e-9), (box.h - 2 * pad) / ((y1 - y0) || 1e-9));
+    const ox = box.x + (box.w - (x1 - x0) * sc) / 2, oy = box.y + (box.h - (y1 - y0) * sc) / 2;
+    const P = (i) => [ox + (xs[i] - x0) * sc, oy + (ys[i] - y0) * sc];
+    g.strokeStyle = '#ff7a4d'; g.lineWidth = 12; g.lineJoin = g.lineCap = 'round';
+    g.beginPath(); pts.forEach((_, i) => { const [x, y] = P(i); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke();
+    for (const [i, col] of [[0, '#6aa5ff'], [pts.length - 1, '#ffc861']]) { const [x, y] = P(i); g.fillStyle = col; g.beginPath(); g.arc(x, y, 16, 0, 7); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 5; g.stroke(); }
+  }
+  // Tölur
+  const kmh = walk.seconds > 0 ? (walk.dist / 1000) / (walk.seconds / 3600) : 0;
+  const stats = [[fmtKm(walk.dist), 'km'], [fmtDuration(walk.seconds), 'tími'], [kmh ? fmt1(kmh) : '–', 'km/klst'], [`+${fmtInt(s.p.total)}`, 'stig']];
+  stats.forEach(([v, l], i) => {
+    const x = 60 + (i % 2) * 490, y = 880 + Math.floor(i / 2) * 150;
+    g.fillStyle = '#f2ece1'; g.font = `700 68px ${D}`; g.fillText(v, x, y + 60);
+    g.fillStyle = '#ab9f8b'; g.font = `400 30px ${F}`; g.fillText(l, x, y + 105);
+  });
+  g.fillStyle = '#f2ece1'; g.font = `500 32px ${F}`;
+  const extra = s.newStreets.length ? `🆕 ${s.newStreets.length === 1 ? 'Ný gata' : `${s.newStreets.length} nýjar götur`}: ${s.newStreets.slice(0, 3).join(', ')}` : `${Math.round(walk.novelty * 100)}% nýjar slóðir`;
+  let t = extra; while (g.measureText(t).width > W - 120 && t.length > 5) t = t.slice(0, -2) + '…';
+  g.fillText(t, 60, 1215);
+  g.fillStyle = '#ab9f8b'; g.font = `400 26px ${F}`; g.fillText('smk5bbgrmh-netizen.github.io/spolur', 60, 1290);
+  return new Promise((res) => c.toBlob(res, 'image/png'));
+}
+$('sum-share').onclick = async () => {
+  if (!lastSummary) return;
+  const { walk, s } = lastSummary;
+  try {
+    const blob = await summaryImage(walk, s), name = `spolur-ganga-${walk.date.slice(0, 10)}.png`;
+    const file = new File([blob], name, { type: 'image/png' });
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: 'Gangan mín í Spöli' });
+    else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+  } catch (e) { if (e?.name !== 'AbortError') showMsg('Tókst ekki að búa til myndina.', true); }
+};
+
+/* =========================================================
  * Tölfræði og áfangar
  * ========================================================= */
 const dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 function mondayOf(d) { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; }
-function streaks() {
-  const days = new Set(state.walks.map((w) => dayKey(new Date(w.date))));
+function streaks(walks = state.walks) {
+  const days = new Set(walks.map((w) => dayKey(new Date(w.date))));
   let current = 0; const d = new Date();
   if (!days.has(dayKey(d))) d.setDate(d.getDate() - 1);
   while (days.has(dayKey(d))) { current++; d.setDate(d.getDate() - 1); }
-  const sorted = [...new Set(state.walks.map((w) => { const x = new Date(w.date); x.setHours(0, 0, 0, 0); return x.getTime(); }))].sort((a, b) => a - b);
+  const sorted = [...new Set(walks.map((w) => { const x = new Date(w.date); x.setHours(0, 0, 0, 0); return x.getTime(); }))].sort((a, b) => a - b);
   let best = 0, run = 0, prev = null;
   for (const t of sorted) { run = prev != null && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = t; }
   return { current, best };
 }
 let lastCoverage = null;
+/** Áfangar fást bara fyrir ferðir sem gefa stig (GPS-skráðar), ekki „vistað án GPS". */
 function badgeState() {
-  const km = state.walks.reduce((s, w) => s + w.dist, 0) / 1000;
-  const hours = state.walks.map((w) => new Date(w.date).getHours());
-  const cov = AREA.streets.size ? AREA.coverage(visited()) : lastCoverage;
+  const ws = state.walks.filter((w) => countedDist(w) > 0);
+  const km = ws.reduce((s, w) => s + countedDist(w), 0) / 1000;
+  const hours = ws.map((w) => new Date(w.date).getHours());
+  if (AREA.streets.size) lastCoverage = AREA.coverage(visitedPts(), null, false);
+  const cov = lastCoverage;
   return {
-    count: state.walks.length, km, best: streaks().best,
-    longest: Math.max(0, ...state.walks.map((w) => w.dist / 1000)),
+    count: ws.length, km, best: streaks(ws).best,
+    longest: Math.max(0, ...ws.map((w) => countedDist(w) / 1000)),
     early: hours.some((h) => h < 7), late: hours.some((h) => h >= 22),
-    explorer: state.walks.some((w) => w.novelty >= 0.8 && w.dist >= 2000),
+    explorer: ws.some((w) => w.novelty >= 0.8 && w.dist >= 2000),
     streets: cov?.namedDone || 0, pct: cov?.pct || 0,
-    stepsDay: (() => { const m = new Map(); for (const w of state.walks) { const k = dayKey(new Date(w.date)); m.set(k, (m.get(k) || 0) + walkSteps(w)); } return Math.max(0, ...m.values()); })(),
+    stepsDay: (() => { const m = new Map(); for (const w of ws) { const k = dayKey(new Date(w.date)); m.set(k, (m.get(k) || 0) + walkSteps(w)); } return Math.max(0, ...m.values()); })(),
   };
 }
 const BADGES = [
@@ -1493,7 +1587,7 @@ async function renderArea(load = true) {
     catch (e) { showMsg(e.message, true, 'area-msg'); return; }
   }
   if (!AREA.streets.size) return;
-  const cov = AREA.coverage(visited()); lastCoverage = cov;
+  const cov = AREA.coverage(visited());
   $('a-pct').textContent = Math.round(cov.pct * 100) + '%';
   $('a-names').textContent = `${cov.namedDone}/${cov.namedTotal}`;
   $('a-km').textContent = `${fmtKm(cov.done)}/${fmtKm(cov.total)}`;
@@ -1759,14 +1853,38 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
 for (const id of Object.keys(GOAL_FIELDS)) $(id).addEventListener('input', () => { state.goalSrc = id; });
 for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref', 'in-stop', 'stop-input']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
 // Sýnir hraðann undir valinu (textinn í reitnum styttist á litlum skjám)
+const fmtKmh = (kmh) => String(kmh).replace('.', ',');
+function fmtPerKm(kmh) { const s = Math.round(3600 / kmh); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 function showPaceInfo() {
-  const kmh = parseFloat($('in-pace').value), perKm = 60 / kmh;
-  const mm = Math.floor(perKm), ss = Math.round((perKm - mm) * 60);
-  $('pace-info').textContent = `${String(kmh).replace('.', ',')} km/klst · ${mm}:${String(ss).padStart(2, '0')} mín/km`;
+  const sel = $('in-pace'), kmh = parseFloat(sel.value), mine = sel.selectedOptions[0]?.id === 'pace-mine';
+  $('pace-info').textContent = `${mine ? `Meðaltal síðustu ${state.myPace.n} gangna: ` : ''}${fmtKmh(kmh)} km/klst · ${fmtPerKm(kmh)} mín/km`;
 }
-$('in-pace').addEventListener('change', showPaceInfo);
-$('in-pace').addEventListener('input', showPaceInfo);
-showPaceInfo();
+/* ---------- Minn hraði ----------
+ * Meðalgönguhraðinn þinn (miðgildi) úr síðustu 10 GPS-skráðu göngunum.
+ * Hlaup (yfir 7,5 km/klst), mjög stuttar ferðir og ferðir með stoppi (kaffihús o.fl.) eru ekki taldar með. */
+function myPace() {
+  const v = state.walks.filter((w) => w.tracked && !w.stop && w.seconds >= 300 && w.dist >= 800)
+    .map((w) => (w.dist / 1000) / (w.seconds / 3600)).filter((k) => k >= 3 && k <= 7.5).slice(0, 10).sort((a, b) => a - b);
+  if (v.length < 2) return null;
+  const mid = v.length / 2, med = v.length % 2 ? v[Math.floor(mid)] : (v[mid - 1] + v[mid]) / 2;
+  return { kmh: Math.round(med * 10) / 10, n: v.length };
+}
+
+function updateMyPace() {
+  const sel = $('in-pace'), mp = myPace(); let opt = $('pace-mine');
+  state.myPace = mp;
+  if (!mp) {
+    if (opt) { const was = opt.selected; opt.remove(); if (was) sel.value = '5.5'; }
+  } else {
+    const fresh = !opt;
+    if (fresh) { opt = document.createElement('option'); opt.id = 'pace-mine'; sel.prepend(opt); }
+    opt.value = String(mp.kmh); opt.textContent = `Minn hraði · ${fmtKmh(mp.kmh)} km/klst`;
+    if (fresh && !state.paceTouched) opt.selected = true; // sjálfgefið val, nema notandinn hafi valið annað
+  }
+  showPaceInfo(); updateHint();
+}
+for (const ev of ['change', 'input']) $('in-pace').addEventListener(ev, () => { state.paceTouched = true; showPaceInfo(); });
+updateMyPace();
 $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-stop').value !== 'addr'; if (!$('stop-input').hidden) $('stop-input').focus(); });
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
 try { const h = localStorage.getItem('hverfishringur.height'); if (h) $('in-height').value = h; } catch {}
