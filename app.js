@@ -1852,13 +1852,7 @@ for (const b of document.querySelectorAll('#seg-mode button')) {
 }
 for (const id of Object.keys(GOAL_FIELDS)) $(id).addEventListener('input', () => { state.goalSrc = id; });
 for (const id of ['in-km', 'in-min', 'in-steps', 'in-height', 'in-pace', 'in-pref', 'in-stop', 'stop-input']) $(id).addEventListener('input', () => { updateHint(); forgetShown(); });
-// Sýnir hraðann undir valinu (textinn í reitnum styttist á litlum skjám)
 const fmtKmh = (kmh) => String(kmh).replace('.', ',');
-function fmtPerKm(kmh) { const s = Math.round(3600 / kmh); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
-function showPaceInfo() {
-  const sel = $('in-pace'), kmh = parseFloat(sel.value), mine = sel.selectedOptions[0]?.id === 'pace-mine';
-  $('pace-info').textContent = `${mine ? `Meðaltal síðustu ${state.myPace.n} gangna: ` : ''}${fmtKmh(kmh)} km/klst · ${fmtPerKm(kmh)} mín/km`;
-}
 /* ---------- Minn hraði ----------
  * Meðalgönguhraðinn þinn (miðgildi) úr síðustu 10 GPS-skráðu göngunum.
  * Hlaup (yfir 7,5 km/klst), mjög stuttar ferðir og ferðir með stoppi (kaffihús o.fl.) eru ekki taldar með. */
@@ -1872,7 +1866,6 @@ function myPace() {
 
 function updateMyPace() {
   const sel = $('in-pace'), mp = myPace(); let opt = $('pace-mine');
-  state.myPace = mp;
   if (!mp) {
     if (opt) { const was = opt.selected; opt.remove(); if (was) sel.value = '5.5'; }
   } else {
@@ -1881,9 +1874,9 @@ function updateMyPace() {
     opt.value = String(mp.kmh); opt.textContent = `Minn hraði · ${fmtKmh(mp.kmh)} km/klst`;
     if (fresh && !state.paceTouched) opt.selected = true; // sjálfgefið val, nema notandinn hafi valið annað
   }
-  showPaceInfo(); updateHint();
+  updateHint();
 }
-for (const ev of ['change', 'input']) $('in-pace').addEventListener(ev, () => { state.paceTouched = true; showPaceInfo(); });
+for (const ev of ['change', 'input']) $('in-pace').addEventListener(ev, () => { state.paceTouched = true; });
 updateMyPace();
 $('in-stop').addEventListener('change', () => { $('stop-input').hidden = $('in-stop').value !== 'addr'; if (!$('stop-input').hidden) $('stop-input').focus(); });
 // Hæðin er munuð á milli skipta (aðeins á þessu tæki)
