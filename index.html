@@ -90,6 +90,10 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .weather{display:flex;gap:10px;align-items:center;font-size:14px;padding:9px 11px;border-radius:10px;background:var(--bg);flex-wrap:wrap}
 .weather b{font:700 18px var(--font-display);font-variant-numeric:tabular-nums}
 .weather.alert{background:var(--warn-bg);color:var(--warn)}
+.safety{display:flex;flex-direction:column;gap:10px}
+.safety>div{border:1px solid var(--line);border-left:5px solid var(--accent-ink);border-radius:10px;background:var(--bg);padding:10px 12px;font-size:14px}
+.safety p{margin:0 0 8px}
+.safety .btn{margin-top:2px}
 .free-card{display:flex;flex-direction:column;gap:4px}
 .free-card .small{margin:0}
 /* Á frjálsri göngu er leiðarformið falið svo bara skráningin sjáist */
@@ -334,6 +338,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
         <div class="stat" id="t-pts-wrap"><b id="t-pts">0</b><span>🏅 stig</span></div>
       </div>
       <div id="free-hint" class="msg" role="status" hidden></div>
+      <div id="t-warn" class="msg err" role="alert" hidden></div>
       <div id="sight-now" class="sights" hidden></div>
       <label class="check"><input type="checkbox" id="chk-voice" checked> Raddleiðsögn</label>
       <label class="check"><input type="checkbox" id="chk-bell" checked> 🔔 Bjalla þegar ég geng framhjá áhugaverðum stað</label>
@@ -366,6 +371,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 
   <!-- ===== Yfirlit ===== -->
   <div id="view-dash" class="view" hidden>
+    <div id="safety" class="safety" hidden></div>
     <div class="score">
       <div class="score-top">
         <div><span class="score-title" id="s-title">👟 Labbakútur</span><small id="s-next"></small></div>
@@ -431,9 +437,14 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
       <label class="btn sec" for="in-gpx" style="display:block">Lesa inn GPX skrár</label>
       <input id="in-gpx" type="file" accept=".gpx,application/gpx+xml" multiple hidden>
     </div>
-    <div class="links">
-      <button class="btn sec" id="btn-export">Afrita öryggisafrit</button>
-      <button class="btn sec" id="btn-import">Lesa inn afrit</button>
+    <div>
+      <h2 style="margin-bottom:6px">Öryggisafrit</h2>
+      <p class="small" style="margin-bottom:8px">Göngurnar þínar og stigin eru bara geymd í þessum síma. Vistaðu afrit reglulega, t.d. í iCloud Drive, Google Drive eða tölvupósti, svo þú týnir engu ef síminn tapast eða gögnin eyðast. <span id="backup-when"></span></p>
+      <div class="links">
+        <button class="btn sec" id="btn-export">💾 Vista öryggisafrit</button>
+        <label class="btn sec" for="in-backup">📂 Sækja afrit</label>
+      </div>
+      <input id="in-backup" type="file" accept=".json,application/json,text/plain" hidden>
     </div>
     <button class="btn sec sm" id="btn-forget-rejected" hidden></button>
     <textarea id="backup" hidden rows="4" style="font:12px monospace"></textarea>

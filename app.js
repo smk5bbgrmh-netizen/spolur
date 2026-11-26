@@ -1011,17 +1011,38 @@ function showNext(p) {
  * Skráning á göngu (GPS)
  * ========================================================= */
 let wakeLock = null;
-/** Byrjar GPS-skráningu. r = leiðin sem á að ganga, eða null fyrir frjálsa göngu (engin leið, bara stig). */
-async function beginTrack(r) {
+/** Heldur skjánum kveiktum. Kerfið sleppir lásnum þegar appið fer af skjánum, svo það þarf að biðja aftur. */
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); return true; } catch { wakeLock = null; return false; }
+}
+function trackWarn(text) { const w = $('t-warn'); w.hidden = !text; w.textContent = text || ''; }
+
+/* Gangan er geymd í símanum jafnóðum. Ef síminn lokar appinu (t.d. í lás eða bakgrunni)
+ * er hægt að halda áfram eða vista hana næst þegar appið er opnað. */
+const TRACK_KEY = 'hverfishringur.track.v1';
+function saveTrackDraft(now = false) {
+  const t = state.track; if (!t || t.coords.length < 1) return;
+  if (!now && Date.now() - (t.savedAt || 0) < 5000) return;
+  t.savedAt = Date.now();
+  try { localStorage.setItem(TRACK_KEY, JSON.stringify({ coords: t.coords, times: t.times, startedAt: t.startedAt, wx: t.wx, free: !!t.free, route: t.routeInfo || null })); } catch {}
+}
+const clearTrackDraft = () => { try { localStorage.removeItem(TRACK_KEY); } catch {} };
+
+/** Byrjar GPS-skráningu. r = leiðin sem á að ganga, eða null fyrir frjálsa göngu (engin leið, bara stig).
+ *  `resume`: geymd ganga sem haldið er áfram með (eftir að síminn lokaði appinu). */
+async function beginTrack(r, resume = null) {
   if (!navigator.geolocation) return showMsg('Tækið styður ekki staðsetningu.', true);
   // Raddleiðsögn og hljóð þurfa að byrja beint úr smellinum (iOS krefst þess)
   unlockAudio();
   for (const s of r?.sights || []) s.passed = false;
   $('sight-now').hidden = true;
   const free = r ? null : { sights: [], titles: new Set(), lookedAt: null, looking: false };
-  if (r?.steps?.length) startNav(r); else { state.nav = null; speak(free ? 'Góða ferð. Ég skrái gönguna og tel stigin.' : 'Góða ferð'); }
-  state.track = { coords: [], times: [], startedAt: Date.now(), wx: weatherNow(), watch: null, timer: null, free, kmSaid: 0, onNew: null, ptsAt: 0,
-    line: L.polyline([], { color: css('--walked'), weight: 5 }).addTo(layers.track) };
+  if (r?.steps?.length) startNav(r); else { state.nav = null; speak(resume ? 'Held áfram að skrá gönguna.' : free ? 'Góða ferð. Ég skrái gönguna og tel stigin.' : 'Góða ferð'); }
+  const coords0 = resume ? resume.coords.slice() : [];
+  state.track = { coords: coords0, times: resume ? resume.times.slice() : [], startedAt: resume?.startedAt || Date.now(), wx: resume ? resume.wx : weatherNow(), watch: null, timer: null, free,
+    kmSaid: Math.floor(GEO.length(coords0) / 1000), onNew: null, ptsAt: 0,
+    routeInfo: r ? { enc: GEO.encode(GEO.simplify(r.coords, 3)), dist: r.dist, favId: r.favId || null, stop: r.stop?.name || null } : null,
+    line: L.polyline(coords0, { color: css('--walked'), weight: 5 }).addTo(layers.track) };
   let first = true;
   state.track.watch = navigator.geolocation.watchPosition((pos) => {
     if (!state.track || pos.coords.accuracy > 40) return; // hunsa ónákvæmar mælingar
@@ -1033,15 +1054,17 @@ async function beginTrack(r) {
     checkSights(p);
     if (c.length && GEO.dist(c[c.length - 1], p) < 5) return;
     c.push(p); state.track.times.push(Date.now()); state.track.line.addLatLng(p);
+    saveTrackDraft();
   }, () => showMsg('Missti samband við GPS.', true), { enableHighAccuracy: true });
   state.track.timer = setInterval(updateTrack, 1000);
-  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+  saveTrackDraft(true);
+  trackWarn(await keepAwake() ? '' : '⚠ Síminn leyfir appinu ekki að halda skjánum kveiktum. Skráningin stöðvast ef síminn læsist, svo stilltu sjálfvirkan skjálás á „Aldrei" á meðan þú gengur (Stillingar → Skjár og birta → Sjálfvirkur lás).');
   $('result').hidden = true; $('tracking').hidden = false;
   $('t-pts-wrap').hidden = false; $('t-pts').textContent = '0';
   $('free-hint').hidden = !free;
   $('view-plan').classList.toggle('free-walk', !!free);
   if (free) { $('free-hint').textContent = 'Gakktu hvert sem þú vilt. Götur sem þú hefur aldrei gengið gefa tvöföld stig.'; document.querySelector('.sheet').scrollTop = 0; }
-  showMsg('Góða ferð! Haltu appinu opnu meðan þú gengur.');
+  showMsg(resume ? `Held áfram með gönguna (${fmtKm(GEO.length(coords0))} km komnir).` : 'Góða ferð! Hafðu appið opið og skjáinn kveiktan meðan þú gengur.');
   // Deildar leiðir hafa engar beygjuleiðbeiningar; sækja þær eftir á
   if (r && !r.steps?.length) {
     try { const rr = await osrmRoute([r.coords[0], ...viaPoints(r.coords, 12), r.coords[r.coords.length - 1]]); r.steps = rr.steps; if (state.track) startNav(r); } catch {}
@@ -1049,6 +1072,44 @@ async function beginTrack(r) {
 }
 $('btn-start').onclick = () => { if (state.route) beginTrack(state.route); };
 $('btn-free').onclick = () => beginTrack(null);
+
+// Appið fer af skjánum (læstur sími, annað app): geyma gönguna strax. Kemur aftur: kveikja aftur á
+// skjávörninni og segja frá ef GPS-skráningin var í hléi.
+document.addEventListener('visibilitychange', async () => {
+  const t = state.track; if (!t) return;
+  if (document.visibilityState === 'hidden') { t.hiddenAt = Date.now(); saveTrackDraft(true); return; }
+  const away = t.hiddenAt ? Date.now() - t.hiddenAt : 0; t.hiddenAt = null;
+  await keepAwake();
+  if (away > 30000) {
+    const min = Math.max(1, Math.round(away / 60000));
+    trackWarn(`⚠ Appið var ekki opið í ${min} mín, svo GPS-skráningin var líklega í hléi. Kaflinn frá þeim tíma er tengdur með beinni línu. Hafðu appið opið og skjáinn kveiktan til að fá allt skráð.`);
+  }
+});
+window.addEventListener('pagehide', () => saveTrackDraft(true));
+
+/** Ganga sem var í gangi þegar appið lokaðist: halda áfram, vista eða henda. */
+function checkTrackDraft() {
+  let d = null; try { d = JSON.parse(localStorage.getItem(TRACK_KEY)); } catch {}
+  if (!d || !Array.isArray(d.coords) || !Array.isArray(d.times)) return clearTrackDraft();
+  if (d.coords.length < 2) return clearTrackDraft();
+  const km = fmtKm(GEO.length(d.coords)), last = d.times[d.times.length - 1] || d.startedAt;
+  const fresh = Date.now() - last < 3 * 3600e3; // eldri en 3 klst: ekki í boði að halda áfram
+  const saveIt = () => {
+    clearTrackDraft();
+    addWalk({ coords: d.coords, dist: GEO.length(d.coords), ptsDist: Math.round(walkingDist(d.coords, d.times)), seconds: Math.round((last - d.startedAt) / 1000), tracked: true,
+      date: new Date(d.startedAt).toISOString(), ...(d.free ? { mode: 'free' } : {}), favId: d.route?.favId || undefined, sights: [], wx: d.wx, stop: d.route?.stop || undefined });
+  };
+  if (fresh && confirm(`Þú varst í miðri göngu (${km} km) þegar appið lokaðist. Viltu halda áfram að skrá hana?`)) {
+    let r = null;
+    if (!d.free && d.route?.enc) {
+      r = { coords: GEO.decode(d.route.enc), dist: d.route.dist, favId: d.route.favId || undefined, stop: d.route.stop ? { name: d.route.stop } : null, steps: [], sights: [] };
+      state.route = r;
+      L.polyline(r.coords, { color: css('--route'), weight: 5, opacity: 0.7 }).addTo(layers.route);
+    }
+    setTab('plan'); beginTrack(r, d);
+  } else if (confirm(`Viltu vista gönguna (${km} km) eins og hún var þegar appið lokaðist?`)) saveIt();
+  else clearTrackDraft();
+}
 
 /** Frjáls ganga: segir frá nýjum götum og sækir áhugaverða staði í kring jafnóðum. */
 function freeWalkPosition(p) {
@@ -1094,6 +1155,7 @@ function stopTrack() {
   const t = state.track; if (!t) return null;
   navigator.geolocation.clearWatch(t.watch); clearInterval(t.timer);
   try { wakeLock?.release(); } catch {} wakeLock = null;
+  clearTrackDraft(); trackWarn('');
   try { speechSynthesis.cancel(); } catch {}
   layers.track.clearLayers(); layers.me.clearLayers();
   state.track = null; state.nav = null; $('tracking').hidden = true; $('nav-next').hidden = true; $('sight-now').hidden = true;
@@ -1338,6 +1400,7 @@ function periodStart(p) {
 }
 const fmtInt = (n) => Math.round(n).toLocaleString('is-IS');
 function renderDash() {
+  renderSafety();
   const from = periodStart(state.period), ws = state.walks.filter((w) => new Date(w.date) >= from);
   const dist = ws.reduce((s, w) => s + w.dist, 0), mins = ws.reduce((s, w) => s + (w.seconds || 0), 0) / 60;
   $('d-count').textContent = fmtInt(ws.length);
@@ -1502,20 +1565,84 @@ $('in-gpx').onchange = async (e) => {
   setTab('log');
 };
 $('chk-all').onchange = drawHistory;
-$('btn-export').onclick = async () => {
-  const txt = JSON.stringify(state.walks), ta = $('backup'); ta.hidden = false; ta.value = txt; ta.select();
-  try { await navigator.clipboard.writeText(txt); showMsg('Afrit komið á klippiborðið. Geymdu það t.d. í tölvupósti eða glósu.'); } catch { showMsg('Afritaðu textann í reitnum.'); }
-};
-$('btn-import').onclick = () => {
-  const ta = $('backup');
-  if (ta.hidden || !ta.value.trim()) { ta.hidden = false; ta.value = ''; ta.placeholder = 'Límdu afritið hér og ýttu aftur á „Lesa inn afrit"'; ta.focus(); return; }
+/* Öryggisafrit: allar stillingar og gögn appsins (göngur, uppáhaldsleiðir, hafnaðar leiðir, hæð o.fl.) í einni skrá. */
+const BACKUP_AT = 'hverfishringur.backupAt';
+const BACKUP_SKIP = new Set([TRACK_KEY, BACKUP_AT, 'hverfishringur.areas.v1']); // götukortin eru sótt aftur af netinu
+function lastBackup() { try { return parseInt(localStorage.getItem(BACKUP_AT), 10) || 0; } catch { return 0; } }
+function backupAgo() {
+  const t = lastBackup(); if (!t) return 'Þú hefur aldrei vistað afrit.';
+  const days = Math.floor((Date.now() - t) / 864e5);
+  return `Síðasta afrit: ${days === 0 ? 'í dag' : days === 1 ? 'í gær' : `fyrir ${days} dögum`}.`;
+}
+async function saveBackup() {
+  const data = {};
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('hverfishringur.') && !BACKUP_SKIP.has(k)) data[k] = localStorage.getItem(k); }
+  const day = new Date().toISOString().slice(0, 10), name = `spolur-afrit-${day}.json`;
+  const blob = new Blob([JSON.stringify({ app: 'spolur', v: 1, saved: new Date().toISOString(), walks: state.walks.length, data })], { type: 'application/json' });
   try {
-    const data = JSON.parse(ta.value); if (!Array.isArray(data)) throw 0;
-    const ids = new Set(state.walks.map((w) => w.id));
-    state.walks = [...state.walks, ...data.filter((w) => w && Array.isArray(w.coords) && w.date && !ids.has(w.id))].sort((a, b) => b.date.localeCompare(a.date));
-    walksChanged(); ta.hidden = true; showMsg('Afrit lesið inn.');
-  } catch { showMsg('Þetta er ekki gilt afrit.', true); }
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: 'Spölur – öryggisafrit' });
+    else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+    try { localStorage.setItem(BACKUP_AT, String(Date.now())); } catch {}
+    showMsg(`Öryggisafrit vistað (${state.walks.length} ${state.walks.length === 1 ? 'ganga' : 'göngur'}). Geymdu skrána á öruggum stað, t.d. í iCloud Drive, Google Drive eða tölvupósti.`);
+  } catch (e) { if (e?.name !== 'AbortError') showMsg('Tókst ekki að vista afritið.', true); }
+  renderSafety();
+}
+/** Les inn afrit og bætir við það sem er í símanum (ekkert sem fyrir er hverfur). */
+function loadBackup(text) {
+  let j; try { j = JSON.parse(text); } catch { throw new Error('Þetta er ekki gilt afrit.'); }
+  // Eldri afrit voru bara listi af göngum
+  const data = Array.isArray(j) ? { [STORE]: JSON.stringify(j) } : j?.data;
+  if (!data || typeof data !== 'object') throw new Error('Þetta er ekki gilt afrit.');
+  const list = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
+  const before = state.walks.length;
+  // Göngur og uppáhaldsleiðir: bæta við eftir auðkenni. Hafnaðar leiðir: sameina.
+  const ids = new Set(state.walks.map((w) => w.id));
+  const walks = list(data[STORE]).filter((w) => w && Array.isArray(w.coords) && w.date && !ids.has(w.id));
+  state.walks = [...state.walks, ...walks].sort((a, b) => b.date.localeCompare(a.date));
+  const favIds = new Set(state.favs.map((f) => f.id));
+  state.favs = [...state.favs, ...list(data['hverfishringur.favs.v1']).filter((f) => f && f.id && !favIds.has(f.id))]; saveFavs();
+  state.rejected = [...new Set([...state.rejected, ...list(data['hverfishringur.rejected.v1'])])]; saveRejected();
+  // Stillingar (hæð, bjalla o.fl.): aðeins ef þær vantar í símann
+  for (const [k, v] of Object.entries(data)) {
+    if (!k.startsWith('hverfishringur.') || BACKUP_SKIP.has(k) || typeof v !== 'string' || [STORE, 'hverfishringur.favs.v1', 'hverfishringur.rejected.v1'].includes(k)) continue;
+    try { if (localStorage.getItem(k) === null) localStorage.setItem(k, v); } catch {}
+  }
+  walksChanged();
+  return state.walks.length - before;
+}
+$('btn-export').onclick = saveBackup;
+$('in-backup').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const n = loadBackup(await f.text());
+    showMsg(n ? `Afrit lesið inn: ${n} ${n === 1 ? 'ganga bættist' : 'göngur bættust'} við.` : 'Afrit lesið inn. Allar göngurnar í því voru þegar í símanum.');
+  } catch (err) { showMsg(err.message, true); }
+  setTab('log');
 };
+
+/** Áminningar á Yfirliti: setja appið á heimaskjá og vista afrit. */
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function renderSafety() {
+  const box = $('safety'); box.textContent = '';
+  $('backup-when').textContent = backupAgo();
+  const n = state.walks.length; if (!n) { box.hidden = true; return; }
+  const card = (html) => { const d = document.createElement('div'); d.innerHTML = html; box.appendChild(d); return d; };
+  if (!isInstalled()) {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    card(`<p><b>📲 Settu Spölur á heimaskjáinn.</b> Annars getur síminn eytt göngunum þínum ef appið er ekki opnað í nokkra daga.</p>` +
+      `<p class="small" style="margin:0">${ios ? 'Í Safari: ýttu á Deila-hnappinn (ferningur með ör upp) og veldu „Bæta á heimaskjá".' : 'Í Chrome: ýttu á ⋮ efst til hægri og veldu „Setja upp app" eða „Bæta á heimaskjá".'}</p>`);
+  }
+  const t = lastBackup();
+  if (n >= 3 && (!t || Date.now() - t > 30 * 864e5)) {
+    const d = card(`<p><b>💾 Vistaðu öryggisafrit.</b> Göngurnar þínar (${n}) eru bara geymdar í þessum síma. ${backupAgo()}</p><button class="btn sec sm">Vista afrit núna</button>`);
+    d.querySelector('button').onclick = saveBackup;
+  }
+  box.hidden = !box.children.length;
+}
 
 /* =========================================================
  * Inntak, flipar og ræsing
@@ -1681,11 +1808,16 @@ function openSharedRoute() {
 
 updateHint(); drawHistory(); renderLog(); renderDash(); renderFavs();
 if (!openSharedRoute() && state.walks.length) map.fitBounds(L.polyline(state.walks.map((w) => w.coords)).getBounds(), { padding: [30, 30] });
+// Biðja vafrann að eyða ekki gögnum appsins sjálfkrafa (virkar í Chrome/Android; iPhone hunsar þetta nema appið sé á heimaskjá)
+if (state.walks.length) navigator.storage?.persist?.().catch(() => {});
+// Ganga sem var í gangi þegar appið lokaðist?
+setTimeout(checkTrackDraft, 300);
 // Uppfærslur: athuga með nýja útgáfu við opnun og þegar appið kemur aftur á skjáinn, og endurhlaða þá einu sinni.
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const hadSW = !!navigator.serviceWorker.controller;
   let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+  // Aldrei endurhlaða í miðri göngu: þá tæki nýja útgáfan við næst þegar appið er opnað
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !state.track) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
     reg.update().catch(() => {});
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
