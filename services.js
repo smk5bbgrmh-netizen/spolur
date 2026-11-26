@@ -10,7 +10,7 @@
 const API = {
   osrm: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/',
   nominatim: 'https://nominatim.openstreetmap.org/search',
-  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'],
+  overpass: ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'],
   weather: 'https://api.open-meteo.com/v1/forecast',
   elevation: 'https://api.open-meteo.com/v1/elevation',
 };
@@ -32,18 +32,22 @@ async function getJSON(url, opts, what, timeoutMs = 20000) {
 
 /* ---------- Leiðir ---------- */
 // Ókeypis leiðaþjónustan lokar tímabundið (í nokkrar mínútur) ef of margar fyrirspurnir koma ört:
-// ein fyrirspurn í einu og a.m.k. 1 sek á milli.
+// ein fyrirspurn í einu og a.m.k. 1 sek á milli (reglur þjónustunnar).
+// `cancel()`: ef hún skilar true þegar röðin kemur er hætt við fyrirspurnina (búið að finna nógu margar leiðir).
+const OSRM_CANCELLED = 'osrm-cancelled';
 let osrmChain = Promise.resolve(), osrmLast = 0;
-function osrmSlot(fn) {
+function osrmSlot(fn, cancel) {
   const run = osrmChain.then(async () => {
+    if (cancel?.()) throw new Error(OSRM_CANCELLED);
     const wait = osrmLast + 1000 - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (cancel?.()) throw new Error(OSRM_CANCELLED);
     try { return await fn(); } finally { osrmLast = Date.now(); }
   });
   osrmChain = run.catch(() => {});
   return run;
 }
-function osrmRoute(points) { return osrmSlot(() => osrmRouteNow(points)); }
+function osrmRoute(points, cancel) { return osrmSlot(() => osrmRouteNow(points), cancel); }
 async function osrmRouteNow(points) {
   const coords = points.map((p) => `${p[1].toFixed(6)},${p[0].toFixed(6)}`).join(';');
   const j = await getJSON(`${API.osrm}${coords}?overview=full&geometries=geojson&steps=true&continue_straight=false`, {}, 'leiðaþjónustan');
@@ -290,7 +294,7 @@ const AREA = {
       node["leisure"~"^(swimming_pool|playground)$"](${bb});
     );out geom tags;`;
     const ctrls = API.overpass.map(() => new AbortController());
-    const timer = setTimeout(() => ctrls.forEach((c) => c.abort()), 25000);
+    const timer = setTimeout(() => ctrls.forEach((c) => c.abort()), 15000);
     try {
       const data = await Promise.any(API.overpass.map(async (url, i) => {
         const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrls[i].signal });

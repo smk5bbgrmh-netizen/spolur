@@ -159,8 +159,8 @@ const spurLen = (coords, keep) => findSpurs(coords, keep).reduce((a, s) => a + s
 
 /** Leið um punkta; ef hún fer fram og til baka við millipunkt er punkturinn færður
  *  að gatnamótunum þar sem botnlanginn byrjar og leiðin reiknuð aftur. Punktar í `keep` (stopp) eru aldrei færðir. */
-async function routeVia(points, keep = []) {
-  let pts = points, r = await osrmRoute(pts);
+async function routeVia(points, keep = [], cancel) {
+  let pts = points, r = await osrmRoute(pts, cancel);
   for (let pass = 0; pass < 1; pass++) {
     const spurs = findSpurs(r.coords, keep).filter((s) => s.len < r.dist * 0.35);
     if (!spurs.length) break;
@@ -172,7 +172,7 @@ async function routeVia(points, keep = []) {
     }
     if (!moved) break;
     try {
-      const r2 = await osrmRoute(pts);
+      const r2 = await osrmRoute(pts, cancel);
       if (spurLen(r2.coords, keep) >= spurLen(r.coords, keep)) break;
       r = r2;
     } catch { break; }
@@ -196,6 +196,27 @@ function scoreDist(r, spec) {
 }
 const better = (a, b) => !b || (a.inBand && !b.inBand) || (a.inBand === b.inBand && a.err + a.spur * 2 < b.err + b.spur * 2);
 
+/** Sameiginleg staða leitarinnar. Leiðaþjónustan leyfir bara eina fyrirspurn á sekúndu, svo leitin
+ *  hættir um leið og `want` góðar og ólíkar leiðir eru fundnar, í stað þess að klára allar tilraunir. */
+function searchCtx(want) {
+  const ctx = { stop: false, good: [], sets: [], onProgress: null };
+  ctx.cancel = () => ctx.stop;
+  ctx.found = (r) => {
+    if (!r.inBand || r.spur >= 0.03 || ctx.good.includes(r)) return;
+    const mine = GEO.cellsOf(r.coords);
+    if (ctx.sets.some((s) => { let hit = 0; for (const k of mine) if (s.has(k)) hit++; return hit / Math.min(mine.size, s.size) > 0.6; })) return;
+    ctx.good.push(r); ctx.sets.push(mine);
+    if (ctx.good.length >= want) ctx.stop = true;
+    ctx.onProgress?.(ctx.good.length);
+  };
+  return ctx;
+}
+/** Ein tilraun í leit: skilar null ef hætt var við hana af því að nógu margar leiðir voru fundnar. */
+async function tryRoute(points, keep, ctx) {
+  try { return await routeVia(points, keep, ctx?.cancel); }
+  catch (e) { if (e.message === OSRM_CANCELLED) return null; throw e; }
+}
+
 // Hve mikið lengra gatnakerfið gerir hringinn en beinn hringur. Appið lærir þetta fyrir hverfið
 // svo það hitti fyrr á rétta vegalengd (færri fyrirspurnir til leiðaþjónustunnar).
 // Hringir og leiðir á endastöð lærast sitt í hvoru lagi (bogaleiðir lengjast meira).
@@ -207,7 +228,7 @@ function learnDetour(mode, ratio) {
   try { localStorage.setItem(DETOUR_KEY[mode], DETOUR[mode].toFixed(3)); } catch {}
 }
 
-async function loopCandidate(start, spec, cov) {
+async function loopCandidate(start, spec, cov, ctx) {
   const target = spec.aim;
   let radius = target / (2 * Math.PI * DETOUR.loop);
   let dir = pickDirection(start, radius * 2.4, cov);
@@ -215,9 +236,13 @@ async function loopCandidate(start, spec, cov) {
   const jitter = Array.from({ length: n }, () => [rand(-18, 18), rand(0.85, 1.15)]);
   let best = null;
   for (let it = 0; it < 4; it++) {
+    if (ctx?.stop && best) break;
     const center = GEO.dest(start, dir, radius), back = (dir + 180) % 360;
     const wps = jitter.map(([da, dr], i) => GEO.dest(center, back + (360 / (n + 1)) * (i + 1) + da, radius * dr));
-    const r = scoreDist(await routeVia([start, ...wps, start]), spec);
+    const raw = await tryRoute([start, ...wps, start], [], ctx);
+    if (!raw) break;
+    const r = scoreDist(raw, spec);
+    ctx?.found(r);
     if (r.spur < 0.1) learnDetour('loop', r.dist / (2 * Math.PI * radius));
     if (better(r, best)) best = r;
     if (r.inBand && r.spur < 0.03) break;
@@ -250,7 +275,7 @@ function arcPoints(S, E, L, side, jit) {
 }
 
 const directCache = new Map();
-async function destCandidate(start, dest, spec, cov) {
+async function destCandidate(start, dest, spec, cov, ctx) {
   const target = spec.aim;
   const key = ll(start) + ll(dest);
   if (!directCache.has(key)) directCache.set(key, routeVia([start, dest]).catch((e) => { directCache.delete(key); throw e; }));
@@ -277,8 +302,12 @@ async function destCandidate(start, dest, spec, cov) {
   let jit = Array.from({ length: n }, () => [rand(-10, 10), rand(0.92, 1.08)]);
   let best = null, prev = null;
   for (let it = 0; it < 4; it++) {
+    if (ctx?.stop && best) break;
     const wps = arcPoints(start, dest, L, side, jit);
-    const r = scoreDist(await routeVia([start, ...wps, dest]), spec);
+    const raw = await tryRoute([start, ...wps, dest], [], ctx);
+    if (!raw) break;
+    const r = scoreDist(raw, spec);
+    ctx?.found(r);
     if (r.spur < 0.1) learnDetour('dest', r.dist / L);
     if (better(r, best)) best = r;
     if (r.inBand && r.spur < 0.03) break;
@@ -346,7 +375,7 @@ async function resolveStop(spec) {
 }
 
 /** Leið frá `start` um `stop` að `end` (end = start í hring). Hringur fer út á öðrum boga og heim á hinum. */
-async function stopCandidate(start, stop, end, spec) {
+async function stopCandidate(start, stop, end, spec, ctx) {
   const loop = end === start, mode = loop ? 'loop' : 'dest';
   const dA = GEO.dist(start, stop), dB = GEO.dist(stop, end);
   if (!spec.target) {
@@ -360,6 +389,7 @@ async function stopCandidate(start, stop, end, spec) {
   const jitB = Array.from({ length: 4 }, () => [rand(-10, 10), rand(0.92, 1.08)]);
   let best = null;
   for (let it = 0; it < 4; it++) {
+    if (ctx?.stop && best) break;
     let LA, LB;
     if (loop) {
       // Hringur gegnum byrjun og stopp: styttri boginn út, lengri boginn heim
@@ -370,7 +400,10 @@ async function stopCandidate(start, stop, end, spec) {
     const nA = Math.max(1, Math.min(4, Math.round(LA / 1800))), nB = Math.max(1, Math.min(4, Math.round(LB / 1800)));
     const wA = dA > 50 ? arcPoints(start, stop, LA, side, jitA.slice(0, nA)) : [];
     const wB = dB > 50 ? arcPoints(stop, end, LB, side, jitB.slice(0, nB)) : [];
-    const r = scoreDist(await routeVia([start, ...wA, stop, ...wB, end], [stop]), spec);
+    const raw = await tryRoute([start, ...wA, stop, ...wB, end], [stop], ctx);
+    if (!raw) break;
+    const r = scoreDist(raw, spec);
+    ctx?.found(r);
     if (r.spur < 0.1) learnDetour(mode, r.dist / L);
     if (better(r, best)) best = r;
     if (r.inBand && r.spur < 0.03) break;
@@ -519,7 +552,11 @@ async function generate() {
   try {
     const span = state.mode === 'loop' ? Math.max(1500, target * 0.45) : Math.max(1500, GEO.dist(state.start, state.dest) * 0.75 + target * 0.25);
     const center = state.mode === 'loop' ? state.start : [(state.start[0] + state.dest[0]) / 2, (state.start[1] + state.dest[1]) / 2];
-    try { await ensureArea(center, span); } catch { notes.push('Náði ekki í götugögn, svo óskir um leið og ókannaðar götur eru ekki teknar með.'); }
+    // Götugögnin eru sótt samhliða leiðunum: bíða í mesta lagi 4 sek (geymd gögn koma strax),
+    // svo halda áfram og nota gögnin þegar leiðirnar eru metnar.
+    let areaFailed = false;
+    const areaP = ensureArea(center, span).catch(() => { areaFailed = true; });
+    await Promise.race([areaP, new Promise((res) => setTimeout(res, 4000))]);
 
     setBusy(true, 'Reikna leiðir…'); showMsg('Prófa nokkrar leiðir…');
     const pref = $('in-pref').value, avoid = $('chk-new').checked;
@@ -530,18 +567,23 @@ async function generate() {
     if ($('in-stop').value) showMsg('Finn stoppið…');
     const stop = await resolveStop(spec);
     const end = state.mode === 'loop' ? state.start : state.dest;
-    if (stop) showMsg(`Prófa leiðir um ${stop.icon} ${stop.name}…`);
-    const one = () => (stop ? stopCandidate(state.start, stop.p, end, spec)
-      : state.mode === 'loop' ? loopCandidate(state.start, spec, cov) : destCandidate(state.start, state.dest, spec, cov))
-      .then((r) => Object.assign(r, { stop }));
+    const lead = stop ? `Prófa leiðir um ${stop.icon} ${stop.name}…` : 'Prófa nokkrar leiðir…';
+    if (stop) showMsg(lead);
+    const ctx = searchCtx(3);
+    ctx.onProgress = (k) => showMsg(`${lead} ${k === 1 ? '1 góð leið fundin' : `${k} góðar leiðir fundnar`}.`);
+    const one = () => (stop ? stopCandidate(state.start, stop.p, end, spec, ctx)
+      : state.mode === 'loop' ? loopCandidate(state.start, spec, cov, ctx) : destCandidate(state.start, state.dest, spec, cov, ctx))
+      .then((r) => r && Object.assign(r, { stop }));
     const batch = (m = n) => Promise.all(Array.from({ length: m }, () => one().catch((e) => ({ error: e }))));
-    let all = await batch();
+    let all = (await batch()).filter(Boolean);
     // Ef engin leið er innan 10% eða allar fara fram og til baka: reyna aðra umferð
     if (all.some((r) => !r.error) && !all.some((r) => !r.error && r.inBand && r.spur < 0.03) && !all.some((r) => r.tooShort)) {
-      showMsg('Leita að betri leið…'); all = all.concat(await batch(2));
+      showMsg('Leita að betri leið…'); all = all.concat((await batch(2)).filter(Boolean));
     }
     const results = all.filter((r) => !r.error);
-    if (!results.length) throw all[0].error;
+    if (!results.length) throw all[0]?.error || new Error('Engin gönguleið fannst héðan.');
+    await areaP; // götugögnin þarf til að meta leiðirnar (sjór, gróður, umferð o.fl.)
+    if (areaFailed) notes.push('Náði ekki í götugögn, svo óskir um leið og ókannaðar götur eru ekki teknar með.');
     const rejectedCells = state.rejected.map((enc) => GEO.cellsOf(GEO.decode(enc), 1, 30));
     results.forEach((r) => { analyze(r, seen); r.rejectSim = rejectedSimilarity(r, rejectedCells); });
     if (pref === 'flat') await Promise.all(results.map(async (r) => { try { r.ascent = await totalAscent(r.coords); } catch { r.ascent = 0; } }));
