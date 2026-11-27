@@ -74,10 +74,12 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 #btn-gen{min-height:54px;font-size:17px}
 .small{font-size:14px;color:var(--muted);margin:0;line-height:1.45}
 /* Leiðbeiningar: blaðra sem birtist fyrir ofan liðinn þegar fingur eða mús er yfir honum */
-:has(> .help){position:relative}
-.help{display:none;position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:1000;margin:0;padding:10px 12px;border-radius:12px;background:var(--fg);color:var(--bg);font-size:14px;line-height:1.4;box-shadow:0 6px 20px rgba(0,0,0,.25);pointer-events:none}
-.help::after{content:"";position:absolute;left:20px;top:100%;border:7px solid transparent;border-top-color:var(--fg)}
-:hover > .help,:focus-within > .help{display:block}
+/* Leiðbeiningar: lítil lína sem birtist undir heiti liðarins þegar hann er valinn (skarast ekki við annað) */
+.help{display:none;margin:0 0 6px;padding:5px 9px;border-radius:8px;background:var(--accent-soft);color:var(--fg);font-size:13px;line-height:1.35;animation:help-in .15s ease-out}
+.row>.help,.checks>.help{flex:1 1 100%}
+:focus-within > .help{display:block}
+@media (hover:none){:hover > .help{display:block}}
+@keyframes help-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .checks{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:4px 14px}
 .checks .check{padding:10px 0;border-bottom:1px solid var(--line)}
 .checks .check:last-child{border-bottom:0}
@@ -263,7 +265,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 
     <div>
       <label class="lbl" for="start-input">Upphafsstaður</label>
-      <p class="help">Þar sem þú ætlar að byrja að ganga. Skrifaðu heimilisfang, ýttu á 📍 Hér eða smelltu á kortið.</p>
+      <p class="help">Hvar byrjarðu? Skrifaðu heimilisfang, ýttu á 📍 Hér eða á kortið.</p>
       <div class="inline">
         <input id="start-input" placeholder="Heimilisfang eða smelltu á kortið" autocomplete="street-address">
         <button class="btn sec" id="btn-gps" title="Nota staðsetningu mína">📍 Hér</button>
@@ -274,7 +276,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 
     <div>
       <label class="lbl">Tegund leiðar</label>
-      <p class="help">Hringur endar þar sem þú byrjaðir. Veldu „Enda annars staðar“ ef þú vilt enda á öðrum stað, t.d. í vinnunni.</p>
+      <p class="help">Hringur endar þar sem þú byrjar.</p>
       <div class="seg" id="seg-mode">
         <button aria-pressed="true" data-mode="loop">Hringur heim</button>
         <button aria-pressed="false" data-mode="dest">Enda annars staðar</button>
@@ -283,19 +285,19 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 
     <div id="dest-wrap" hidden>
       <label class="lbl" for="dest-input">Endastöð</label>
-      <p class="help">Þar sem gangan á að enda.</p>
+      <p class="help">Hvar endar gangan?</p>
       <input id="dest-input" placeholder="T.d. Laugavegur 20, Reykjavík">
       <div id="dest-input-choices" class="choices" role="listbox" aria-label="Veldu heimilisfang" hidden></div>
     </div>
 
     <div class="row">
-      <p class="help"><b>Hve langa göngu viltu?</b> Fylltu bara inn einn reit: kílómetra, mínútur eða skref. Hinir reiknast sjálfkrafa.</p>
+      <p class="help">Fylltu inn einn reit, hinir reiknast sjálfkrafa.</p>
       <div><label class="lbl" for="in-km">Vegalengd (km)</label><input id="in-km" type="number" inputmode="decimal" min="0.5" step="0.5" placeholder="t.d. 5"></div>
       <div><label class="lbl" for="in-min">Tími (mín)</label><input id="in-min" type="number" inputmode="numeric" min="5" step="5" placeholder="t.d. 45"></div>
       <div><label class="lbl" for="in-steps">Skref</label><input id="in-steps" type="number" inputmode="numeric" min="500" step="500" placeholder="t.d. 8000"></div>
     </div>
     <div class="row">
-      <p class="help"><b>Hæð og hraði</b> hjálpa appinu að áætla skrefin og hve langt þú kemst á tilteknum tíma. Hæðin má vera tóm.</p>
+      <p class="help">Hæðin er notuð til að áætla skref. Má vera tóm.</p>
       <div><div class="lbl-row"><label class="lbl" for="in-height">Hæð þín (cm)</label><button type="button" class="info-btn" id="btn-height-info" aria-expanded="false" aria-controls="height-info" aria-label="Af hverju biðjum við um hæðina?">ⓘ</button></div><input id="in-height" type="number" inputmode="numeric" min="100" max="230" step="1" placeholder="t.d. 178"></div>
       <div><label class="lbl" for="in-pace">Hraði</label>
         <select id="in-pace">
@@ -313,7 +315,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 
     <div>
       <label class="lbl" for="in-pref">Hvernig leið?</label>
-      <p class="help">Hvers konar umhverfi viltu helst ganga um?</p>
+      <p class="help">Hvers konar umhverfi viltu ganga um?</p>
       <select id="in-pref">
         <option value="">Engin sérstök ósk</option>
         <option value="sea">Sem mest við sjóinn eða vatn</option>
@@ -327,7 +329,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 
     <div>
       <label class="lbl" for="in-stop">Stopp á leiðinni</label>
-      <p class="help">Viltu koma við einhvers staðar á leiðinni, t.d. í bakaríi eða sundi?</p>
+      <p class="help">Viltu koma við einhvers staðar á leiðinni?</p>
       <select id="in-stop">
         <option value="">Ekkert stopp</option>
         <option value="bakery">🥐 Bakarí</option>
