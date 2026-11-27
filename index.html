@@ -21,7 +21,7 @@
   --route:#e2572b; --walked:#2b6fd6; --todo:#d98a1c; --warn:#b4471a; --warn-bg:#fdeee6; --ok:#2f7d4f;
   --shadow:0 1px 2px rgba(31,27,22,.05),0 4px 16px rgba(31,27,22,.06);
   --shadow-lg:0 -6px 24px rgba(31,27,22,.12);
-  --raised:#ffffff; --r:14px; --r-sm:10px;
+  --raised:#ffffff; --field-line:#8c8170; --r:14px; --r-sm:10px;
   --font-body:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-display:"Space Grotesk",Inter,system-ui,sans-serif;
 }
@@ -29,7 +29,7 @@
   --bg:#12100c; --surface:#1d1913; --surface-2:#262019; --fg:#f3ede2; --muted:#ada18c; --line:#332b21;
   --accent:#ffc65c; --accent-2:#ff9a52; --accent-fg:#241703; --accent-ink:#ffc65c; --accent-soft:#33280f;
   --route:#ff7a4d; --walked:#6aa5ff; --todo:#f0b04a; --warn:#ffb08a; --warn-bg:#3a2219; --ok:#6fcf97;
-  --raised:#3b3228; --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:0 -6px 24px rgba(0,0,0,.45); color-scheme:dark}}
+  --raised:#3b3228; --field-line:#7d7160; --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:0 -6px 24px rgba(0,0,0,.45); color-scheme:dark}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
@@ -53,7 +53,7 @@ label.lbl{display:block;font-size:14px;font-weight:600;color:var(--fg);margin-bo
 .row{display:flex;gap:10px;flex-wrap:wrap}
 .row>*{flex:1 1 0;min-width:0}
 /* 16px letur í reitum: annars þysjar iPhone inn þegar skrifað er */
-input,select,textarea{width:100%;min-height:46px;font:16px var(--font-body);color:var(--fg);background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;transition:border-color .15s,box-shadow .15s}
+input,select,textarea{width:100%;min-height:46px;font:16px var(--font-body);color:var(--fg);background:var(--surface);border:1.5px solid var(--field-line);border-radius:12px;padding:10px 12px;transition:border-color .15s,box-shadow .15s}
 select{appearance:none;-webkit-appearance:none;padding-right:34px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23887d6d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;text-overflow:ellipsis}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:.75}
 input.auto{color:var(--muted);font-style:italic}
@@ -220,6 +220,15 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 .leaflet-bar{border:0!important;border-radius:12px!important;overflow:hidden;box-shadow:var(--shadow)!important}
 .leaflet-bar a{width:38px!important;height:38px!important;line-height:38px!important;background:var(--surface)!important;color:var(--fg)!important;border-color:var(--line)!important}
 .poi-icon{font-size:20px;line-height:24px;text-align:center;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+/* Snertisvæði: allt sem ýtt er á er a.m.k. 44×44 punktar (Apple/Google viðmið) */
+.tabs button,.seg button,.btn.sm,.icon-btn{min-height:44px}
+.icon-btn{min-width:44px}
+.info-btn{min-width:44px;min-height:44px;margin:-12px -10px;padding:0}
+.how summary{min-height:44px;display:flex;align-items:center;margin:-12px 0;padding:12px 0}
+.how[open] summary{margin-bottom:0}
+.check{min-height:44px}
+.feedback-link a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px}
+.leaflet-bar a{width:44px!important;height:44px!important;line-height:44px!important}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
